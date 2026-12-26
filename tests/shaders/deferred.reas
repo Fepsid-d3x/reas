@@ -1,0 +1,49 @@
+// A geometry pass: several render targets, pinned resources, a sampler array.
+shader Deferred
+{
+    vertex
+    {
+        in vec3 aPos;
+        in vec3 aNormal;
+        in vec2 aUV;
+
+        out vec3 vNormal;
+        out vec2 vUV;
+
+        uniform mat4 uModel;
+        uniform mat4 uViewProj;
+
+        void main()
+        {
+            vNormal = aNormal;
+            vUV = aUV;
+            position = uViewProj * uModel * vec4(aPos, 1.0);
+        }
+    }
+
+    fragment
+    {
+        in vec3 vNormal;
+        in vec2 vUV;
+
+        out vec4 albedo;
+        out vec4 normal;
+        out vec4 material;
+
+        uniform(set = 2, binding = 4) sampler2D uAlbedoMap;
+        uniform sampler2D uLayers[16];
+
+        uniform(set = 3, binding = 1) block Material mat
+        {
+            vec4 tint;
+            float roughness;
+        }
+
+        void main()
+        {
+            albedo = texture(uAlbedoMap, vUV) * mat.tint;
+            normal = vec4(normalize(vNormal) * 0.5 + 0.5, 1.0);
+            material = vec4(mat.roughness, 0.0, 0.0, 1.0);
+        }
+    }
+}

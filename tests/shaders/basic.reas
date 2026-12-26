@@ -1,0 +1,33 @@
+// The smallest useful .reas shader: a textured quad.
+shader Basic
+{
+    vertex
+    {
+        in vec3 aPos;
+        in vec2 aUV;
+
+        out vec2 vUV;
+
+        uniform mat4 uMVP;
+
+        void main()
+        {
+            vUV = aUV;
+            position = uMVP * vec4(aPos, 1.0);
+        }
+    }
+
+    fragment
+    {
+        in vec2 vUV;
+
+        out vec4 color;
+
+        uniform sampler2D uTex;
+
+        void main()
+        {
+            color = texture(uTex, vUV);
+        }
+    }
+}

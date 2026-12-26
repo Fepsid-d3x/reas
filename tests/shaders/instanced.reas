@@ -1,0 +1,50 @@
+// Instanced rendering: a per-instance matrix, flat and array varyings, built-in ids, comments.
+shader Instanced
+{
+    vertex
+    {
+        in mat4 aInstance;       // one location per column
+        in vec3 aPos;            // after the matrix
+        in vec2 aUV;
+        in vec3 aJoint[2];
+
+        out vec2 vUV;
+        flat out int vInstance;
+        out vec3 vJoint[2];
+
+        uniform block Camera cam
+        {
+            // combined matrices
+            mat4 view;
+            mat4 proj; // projection
+        }
+
+        uniform float uTime; /* seconds */
+
+        void main()
+        {
+            vUV = aUV;
+            vInstance = SE_INSTANCE_ID;
+            vJoint[0] = aJoint[0];
+            vJoint[1] = aJoint[1] * uTime;
+            position = cam.proj * cam.view * aInstance * vec4(aPos, 1.0);
+        }
+    }
+
+    fragment
+    {
+        in vec2 vUV;
+        flat in int vInstance;
+        in vec3 vJoint[2];
+
+        out vec4 color;
+
+        uniform sampler2D uAtlas;
+
+        void main()
+        {
+            vec4 base = texture(uAtlas, vUV);
+            color = vec4(base.rgb * vJoint[0] + vJoint[1], float(vInstance));
+        }
+    }
+}

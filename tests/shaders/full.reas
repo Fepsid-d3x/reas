@@ -1,0 +1,62 @@
+// A tour of the .reas language: every construct REAS understands in one shader.
+shader Full
+{
+    vertex
+    {
+        // vertex inputs (one declaration per line)
+        in vec3 aPos;
+        in vec3 aNormal;
+        in vec2 aUV;
+        in int aMaterial;
+
+        // varyings going to the fragment stage
+        out vec3 vNormal;
+        out vec2 vUV;
+        flat out int vMaterial;
+
+        // uniform block with an instance name
+        uniform block Camera cam
+        {
+            mat4 view;
+            mat4 proj;
+        }
+
+        // plain uniforms
+        uniform mat4 uModel;
+        uniform float uTime;
+
+        // helper function, passed through as-is
+        float wave(float x)
+        {
+            return mix(x, fract(x * uTime), 0.5);
+        }
+
+        void main()
+        {
+            vNormal = aNormal;
+            vUV = aUV;
+            vMaterial = aMaterial + SE_VERTEX_ID * 0 + SE_INSTANCE_ID * 0;
+            position = cam.proj * cam.view * uModel * vec4(aPos * wave(aUV.x), 1.0);
+        }
+    }
+
+    fragment
+    {
+        in vec3 vNormal;
+        in vec2 vUV;
+        flat in int vMaterial;
+
+        out vec4 color;
+
+        uniform sampler2D uAlbedo;
+        uniform sampler2D uLayers[16];
+        uniform vec4 uTint;
+
+        void main()
+        {
+            vec4 base = texture(uAlbedo, vUV);
+            vec4 layer = texture(uLayers[vMaterial], vUV);
+            color = mix(base, layer, 0.5) * uTint * vec4(vNormal, 1.0);
+        }
+    }
+}

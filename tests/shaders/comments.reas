@@ -1,0 +1,55 @@
+/*
+ * A shader that is commented everywhere: before the shader, between stages, after
+ * declarations, inside uniform blocks and inside functions.
+ */
+shader Commented // name
+{
+    // ---------------------------------------------------------------- vertex
+    vertex
+    {
+        /*
+         * multi-line note about the inputs
+         */
+        in vec3 aPos; // position
+        in vec2 aUV;  /* uv */
+
+        out vec2 vUV; // to the fragment stage
+
+        uniform block Params p // block header note
+        {
+            // scale and bias
+            vec4 scaleBias; // used below
+            /* the tint */
+            vec4 tint;
+        } // end of block
+
+        uniform mat4 uMVP; // matrix
+
+        float scaled(float x)
+        {
+            // keep this note
+            return x * p.scaleBias.x; /* and this one */
+        }
+
+        void main()
+        {
+            vUV = aUV * scaled(1.0) + p.scaleBias.yz;
+            position = uMVP * vec4(aPos, 1.0);
+        }
+    }
+
+    // -------------------------------------------------------------- fragment
+    fragment
+    {
+        in vec2 vUV; // from the vertex stage
+
+        out vec4 color; // render target
+
+        uniform sampler2D uTex; /* albedo */
+
+        void main()
+        {
+            color = texture(uTex, vUV);
+        }
+    }
+}

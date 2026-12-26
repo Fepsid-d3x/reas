@@ -1,0 +1,298 @@
+{
+  "version": 3,
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 21,
+    "patch": 0
+  },
+  "configurePresets": [
+    {
+      "name": "base",
+      "hidden": true,
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "cacheVariables": {
+        "REAS_BUILD_TESTS": "ON"
+      }
+    },
+    {
+      "name": "linux-static",
+      "displayName": "Linux: libreas.a",
+      "inherits": "base",
+      "cacheVariables": {
+        "REAS_BUILD_SHARED": "OFF",
+        "CMAKE_BUILD_TYPE": "Release"
+      },
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Linux"
+      }
+    },
+    {
+      "name": "linux-shared",
+      "displayName": "Linux: libreas.so",
+      "inherits": "base",
+      "cacheVariables": {
+        "REAS_BUILD_SHARED": "ON",
+        "CMAKE_BUILD_TYPE": "Release"
+      },
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Linux"
+      }
+    },
+    {
+      "name": "linux-asan",
+      "displayName": "Linux: static + AddressSanitizer/UBSan (Debug)",
+      "inherits": "base",
+      "cacheVariables": {
+        "REAS_BUILD_SHARED": "OFF",
+        "CMAKE_BUILD_TYPE": "Debug",
+        "REAS_ENABLE_SANITIZERS": "ON"
+      },
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Linux"
+      }
+    },
+    {
+      "name": "macos-static",
+      "displayName": "macOS: libreas.a",
+      "inherits": "base",
+      "cacheVariables": {
+        "REAS_BUILD_SHARED": "OFF",
+        "CMAKE_BUILD_TYPE": "Release"
+      },
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Darwin"
+      }
+    },
+    {
+      "name": "macos-shared",
+      "displayName": "macOS: libreas.dylib",
+      "inherits": "base",
+      "cacheVariables": {
+        "REAS_BUILD_SHARED": "ON",
+        "CMAKE_BUILD_TYPE": "Release"
+      },
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Darwin"
+      }
+    },
+    {
+      "name": "mingw-cross-static",
+      "displayName": "Windows (MinGW-w64, cross from Linux): libreas.a",
+      "inherits": "base",
+      "cacheVariables": {
+        "REAS_BUILD_SHARED": "OFF",
+        "CMAKE_BUILD_TYPE": "Release"
+      },
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Linux"
+      },
+      "toolchainFile": "${sourceDir}/cmake/toolchain-mingw-w64.cmake"
+    },
+    {
+      "name": "mingw-cross-shared",
+      "displayName": "Windows (MinGW-w64, cross from Linux): reas.dll",
+      "inherits": "base",
+      "cacheVariables": {
+        "REAS_BUILD_SHARED": "ON",
+        "CMAKE_BUILD_TYPE": "Release"
+      },
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Linux"
+      },
+      "toolchainFile": "${sourceDir}/cmake/toolchain-mingw-w64.cmake"
+    },
+    {
+      "name": "mingw-static",
+      "displayName": "Windows (native MinGW-w64): libreas.a",
+      "inherits": "base",
+      "cacheVariables": {
+        "REAS_BUILD_SHARED": "OFF",
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_C_COMPILER": "gcc",
+        "CMAKE_CXX_COMPILER": "g++"
+      },
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Windows"
+      },
+      "generator": "MinGW Makefiles"
+    },
+    {
+      "name": "mingw-shared",
+      "displayName": "Windows (native MinGW-w64): reas.dll",
+      "inherits": "base",
+      "cacheVariables": {
+        "REAS_BUILD_SHARED": "ON",
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_C_COMPILER": "gcc",
+        "CMAKE_CXX_COMPILER": "g++"
+      },
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Windows"
+      },
+      "generator": "MinGW Makefiles"
+    },
+    {
+      "name": "clangcl-static",
+      "displayName": "Windows (clang-cl): reas.lib",
+      "inherits": "base",
+      "cacheVariables": {
+        "REAS_BUILD_SHARED": "OFF",
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_C_COMPILER": "clang-cl",
+        "CMAKE_CXX_COMPILER": "clang-cl"
+      },
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Windows"
+      },
+      "generator": "Ninja"
+    },
+    {
+      "name": "clangcl-shared",
+      "displayName": "Windows (clang-cl): reas.dll + reas.lib",
+      "inherits": "base",
+      "cacheVariables": {
+        "REAS_BUILD_SHARED": "ON",
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_C_COMPILER": "clang-cl",
+        "CMAKE_CXX_COMPILER": "clang-cl"
+      },
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Windows"
+      },
+      "generator": "Ninja"
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "linux-static",
+      "configurePreset": "linux-static"
+    },
+    {
+      "name": "linux-shared",
+      "configurePreset": "linux-shared"
+    },
+    {
+      "name": "linux-asan",
+      "configurePreset": "linux-asan"
+    },
+    {
+      "name": "macos-static",
+      "configurePreset": "macos-static"
+    },
+    {
+      "name": "macos-shared",
+      "configurePreset": "macos-shared"
+    },
+    {
+      "name": "mingw-cross-static",
+      "configurePreset": "mingw-cross-static"
+    },
+    {
+      "name": "mingw-cross-shared",
+      "configurePreset": "mingw-cross-shared"
+    },
+    {
+      "name": "mingw-static",
+      "configurePreset": "mingw-static"
+    },
+    {
+      "name": "mingw-shared",
+      "configurePreset": "mingw-shared"
+    },
+    {
+      "name": "clangcl-static",
+      "configurePreset": "clangcl-static"
+    },
+    {
+      "name": "clangcl-shared",
+      "configurePreset": "clangcl-shared"
+    }
+  ],
+  "testPresets": [
+    {
+      "name": "linux-static",
+      "configurePreset": "linux-static",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "linux-shared",
+      "configurePreset": "linux-shared",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "linux-asan",
+      "configurePreset": "linux-asan",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "macos-static",
+      "configurePreset": "macos-static",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "macos-shared",
+      "configurePreset": "macos-shared",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "mingw-static",
+      "configurePreset": "mingw-static",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "mingw-shared",
+      "configurePreset": "mingw-shared",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "clangcl-static",
+      "configurePreset": "clangcl-static",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "clangcl-shared",
+      "configurePreset": "clangcl-shared",
+      "output": {
+        "outputOnFailure": true
+      }
+    }
+  ]
+}
