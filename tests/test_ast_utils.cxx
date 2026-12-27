@@ -179,17 +179,17 @@ TEST_SUITE("ast-utils")
         CHECK(std::string(reas_glsl_type_to_hlsl("double")) == "double");
     }
 
-    TEST_CASE("reas_glsl_type_to_hlsl: matCxR has C columns and R rows, HLSL floatRxC")
+    TEST_CASE("reas_glsl_type_to_hlsl: matCxR maps to floatCxR (HLSL code holds the transpose)")
     {
         CHECK(std::string(reas_glsl_type_to_hlsl("mat2x2")) == "float2x2");
         CHECK(std::string(reas_glsl_type_to_hlsl("mat3x3")) == "float3x3");
         CHECK(std::string(reas_glsl_type_to_hlsl("mat4x4")) == "float4x4");
-        CHECK(std::string(reas_glsl_type_to_hlsl("mat2x3")) == "float3x2");
-        CHECK(std::string(reas_glsl_type_to_hlsl("mat2x4")) == "float4x2");
-        CHECK(std::string(reas_glsl_type_to_hlsl("mat3x2")) == "float2x3");
-        CHECK(std::string(reas_glsl_type_to_hlsl("mat3x4")) == "float4x3");
-        CHECK(std::string(reas_glsl_type_to_hlsl("mat4x2")) == "float2x4");
-        CHECK(std::string(reas_glsl_type_to_hlsl("mat4x3")) == "float3x4");
+        CHECK(std::string(reas_glsl_type_to_hlsl("mat2x3")) == "float2x3");
+        CHECK(std::string(reas_glsl_type_to_hlsl("mat2x4")) == "float2x4");
+        CHECK(std::string(reas_glsl_type_to_hlsl("mat3x2")) == "float3x2");
+        CHECK(std::string(reas_glsl_type_to_hlsl("mat3x4")) == "float3x4");
+        CHECK(std::string(reas_glsl_type_to_hlsl("mat4x2")) == "float4x2");
+        CHECK(std::string(reas_glsl_type_to_hlsl("mat4x3")) == "float4x3");
     }
 
     TEST_CASE("reas_glsl_type_to_hlsl: things that look like matrices but are not")

@@ -82,12 +82,12 @@ cmake -B build -DREAS_BUILD_SHARED=OFF    # статическая:  libreas.a /
 cmake -B build -DREAS_BUILD_SHARED=ON     # динамическая: libreas.so / libreas.dylib / reas.dll
 ```
 
-| Платформа | Компилятор | Статическая | Динамическая |
-|---|---|---|---|
-| Linux | GCC, Clang | `libreas.a` | `libreas.so` |
-| macOS | Clang | `libreas.a` | `libreas.dylib` |
-| Windows | MinGW-w64 (нативно или кросс-компиляция из Linux) | `libreas.a` | `reas.dll` + библиотека импорта `libreas.dll.a` |
-| Windows | clang-cl | `reas.lib` | `reas.dll` + библиотека импорта `reas.lib` |
+| Платформа | Компилятор                                        | Статическая | Динамическая                                    |
+| --------- | ------------------------------------------------- | ----------- | ----------------------------------------------- |
+| Linux     | GCC, Clang                                        | `libreas.a` | `libreas.so`                                    |
+| macOS     | Clang                                             | `libreas.a` | `libreas.dylib`                                 |
+| Windows   | MinGW-w64 (нативно или кросс-компиляция из Linux) | `libreas.a` | `reas.dll` + библиотека импорта `libreas.dll.a` |
+| Windows   | clang-cl                                          | `reas.lib`  | `reas.dll` + библиотека импорта `reas.lib`      |
 
 В заголовках на Windows нет маркеров `dllexport`; DLL собирается с `WINDOWS_EXPORT_ALL_SYMBOLS`, поэтому доступны все функции `reas.h`, `reas_ast.h`, `reas_codegen.h` и `reas_str.h`.
 
@@ -95,14 +95,14 @@ cmake -B build -DREAS_BUILD_SHARED=ON     # динамическая: libreas.so
 
 ### Опции CMake
 
-| Опция | По умолчанию | Смысл |
-|---|---|---|
-| `REAS_BUILD_SHARED` | `OFF` | динамическая библиотека вместо статической |
-| `REAS_BUILD_TESTS` | `OFF` | собрать набор тестов на doctest (нужен компилятор C++17) |
-| `REAS_ENABLE_SANITIZERS` | `OFF` | AddressSanitizer + UBSan (GCC / Clang на Linux и macOS) |
-| `REAS_WARNINGS_AS_ERRORS` | `OFF` | `-Werror` / `/WX` |
-| `REAS_INSTALL` | `ON` | генерировать правила установки |
-| `REAS_ALLOW_CL_EXE` | `OFF` | не останавливаться на `cl.exe` |
+| Опция                     | По умолчанию | Смысл                                                    |
+| ------------------------- | ------------ | -------------------------------------------------------- |
+| `REAS_BUILD_SHARED`       | `OFF`        | динамическая библиотека вместо статической               |
+| `REAS_BUILD_TESTS`        | `OFF`        | собрать набор тестов на doctest (нужен компилятор C++17) |
+| `REAS_ENABLE_SANITIZERS`  | `OFF`        | AddressSanitizer + UBSan (GCC / Clang на Linux и macOS)  |
+| `REAS_WARNINGS_AS_ERRORS` | `OFF`        | `-Werror` / `/WX`                                        |
+| `REAS_INSTALL`            | `ON`         | генерировать правила установки                           |
+| `REAS_ALLOW_CL_EXE`       | `OFF`        | не останавливаться на `cl.exe`                           |
 
 ### Пресеты
 
@@ -115,14 +115,14 @@ cmake --build --preset linux-shared
 ctest --preset linux-shared
 ```
 
-| Пресет | Результат |
-|---|---|
-| `linux-static`, `linux-shared` | `libreas.a`, `libreas.so` |
-| `linux-asan` | статическая, Debug, AddressSanitizer + UBSan |
-| `macos-static`, `macos-shared` | `libreas.a`, `libreas.dylib` |
+| Пресет                                     | Результат                                                           |
+| ------------------------------------------ | ------------------------------------------------------------------- |
+| `linux-static`, `linux-shared`             | `libreas.a`, `libreas.so`                                           |
+| `linux-asan`                               | статическая, Debug, AddressSanitizer + UBSan                        |
+| `macos-static`, `macos-shared`             | `libreas.a`, `libreas.dylib`                                        |
 | `mingw-cross-static`, `mingw-cross-shared` | Windows `libreas.a`, `reas.dll`, собранные на Linux через MinGW-w64 |
-| `mingw-static`, `mingw-shared` | то же, но MinGW-w64 прямо на Windows |
-| `clangcl-static`, `clangcl-shared` | `reas.lib`, `reas.dll` через clang-cl на Windows |
+| `mingw-static`, `mingw-shared`             | то же, но MinGW-w64 прямо на Windows                                |
+| `clangcl-static`, `clangcl-shared`         | `reas.lib`, `reas.dll` через clang-cl на Windows                    |
 
 ### Кросс-компиляция под Windows из Linux
 
@@ -224,14 +224,14 @@ reas_result_free(&r);
 
 Ошибки разбора относятся ко всему результату и называют проблемную строку:
 
-| Вход | `error` |
-|---|---|
-| `NULL` или `""` | `Empty source passed to reas_translate_source` |
-| текст, не начинающийся с `shader` | `Expected 'shader' at top level (line N)` |
-| `shader` без имени | `Expected shader name after 'shader'` |
-| стадия без `{` | `Expected '{' after 'vertex'` |
-| файл, который не удалось прочитать | `Could not read file: <path>` |
-| нет блока `vertex` / `fragment` | `[vertex] No vertex stage ...` и / или `[fragment] No fragment stage ...` |
+| Вход                               | `error`                                                                   |
+| ---------------------------------- | ------------------------------------------------------------------------- |
+| `NULL` или `""`                    | `Empty source passed to reas_translate_source`                            |
+| текст, не начинающийся с `shader`  | `Expected 'shader' at top level (line N)`                                 |
+| `shader` без имени                 | `Expected shader name after 'shader'`                                     |
+| стадия без `{`                     | `Expected '{' after 'vertex'`                                             |
+| файл, который не удалось прочитать | `Could not read file: <path>`                                             |
+| нет блока `vertex` / `fragment`    | `[vertex] No vertex stage ...` и / или `[fragment] No fragment stage ...` |
 
 ### Как писать шейдер
 
@@ -274,14 +274,14 @@ shader Lit
 }
 ```
 
-| Объявление | Смысл |
-|---|---|
-| `in type name;` | атрибут вершины / varying фрагментного шейдера |
-| `out type name;` | varying вершинного шейдера / render target фрагментного |
-| `flat in` / `flat out` | плоская интерполяция (используйте на varying; GLSL не разрешает `flat` на атрибутах вершины) |
-| `uniform type name;` | uniform; `type name[N]` задаёт массив |
-| `uniform block Name inst { ... }` | uniform-блок, имя экземпляра необязательно |
-| `uniform(set = S, binding = B) ...` | явное размещение для Vulkan |
+| Объявление                          | Смысл                                                                                        |
+| ----------------------------------- | -------------------------------------------------------------------------------------------- |
+| `in type name;`                     | атрибут вершины / varying фрагментного шейдера                                               |
+| `out type name;`                    | varying вершинного шейдера / render target фрагментного                                      |
+| `flat in` / `flat out`              | плоская интерполяция (используйте на varying; GLSL не разрешает `flat` на атрибутах вершины) |
+| `uniform type name;`                | uniform; `type name[N]` задаёт массив                                                        |
+| `uniform block Name inst { ... }`   | uniform-блок, имя экземпляра необязательно                                                   |
+| `uniform(set = S, binding = B) ...` | явное размещение для Vulkan                                                                  |
 
 Типы: `float int uint bool double`, `vec2-4`, `ivec2-4`, `uvec2-4`, `bvec2-4`, `dvec2-4`, `mat2-4`, `matNxM`, `sampler2D sampler2DArray samplerCube sampler2DShadow samplerCubeArray sampler3D sampler2DMS usampler2D isampler2D`. Uniform любого другого типа (например, ваша `struct`) передаётся как «сырой» код.
 
@@ -291,12 +291,12 @@ shader Lit
 
 ### Алиасы и встроенные значения
 
-| В `.reas` | OpenGL 3.3 | Vulkan | HLSL |
-|---|---|---|---|
-| `position = v;` | `gl_Position = v;` | `gl_Position = v;` | `output.position = v;` |
-| `color = v;` | пишет в выход фрагмента | пишет в выход фрагмента | `output.<первый out> = v;` (`output.color`, если `out` нет) |
-| `SE_VERTEX_ID` | `gl_VertexID` | `gl_VertexIndex` | `input.SE_VERTEX_ID` (`SV_VertexID`) |
-| `SE_INSTANCE_ID` | `gl_InstanceID` | `gl_InstanceIndex` | `input.SE_INSTANCE_ID` (`SV_InstanceID`) |
+| В `.reas`        | OpenGL 3.3              | Vulkan                  | HLSL                                                        |
+| ---------------- | ----------------------- | ----------------------- | ----------------------------------------------------------- |
+| `position = v;`  | `gl_Position = v;`      | `gl_Position = v;`      | `output.position = v;`                                      |
+| `color = v;`     | пишет в выход фрагмента | пишет в выход фрагмента | `output.<первый out> = v;` (`output.color`, если `out` нет) |
+| `SE_VERTEX_ID`   | `gl_VertexID`           | `gl_VertexIndex`        | `input.SE_VERTEX_ID` (`SV_VertexID`)                        |
+| `SE_INSTANCE_ID` | `gl_InstanceID`         | `gl_InstanceIndex`      | `input.SE_INSTANCE_ID` (`SV_InstanceID`)                    |
 
 `color` пишет в **первый** `out`, объявленный во фрагментной стадии, поэтому `out vec4 color;` - самый простой и переносимый способ объявить выход. Если `out` нет вообще, `color = ...` (или `outColor = ...`) пишет в выход, который REAS объявит за вас: `out vec4 outColor;` в OpenGL 3.3 и Vulkan, `float4 color : SV_Target` в HLSL.
 
@@ -338,16 +338,16 @@ cbuffer Camera : register(b0) {
 
 Для Vulkan REAS сам раскладывает ресурсы в фиксированном порядке:
 
-| Ресурс | Куда попадает |
-|---|---|
-| uniform-блоки | descriptor set 0 (если есть), binding 0, 1, 2 ... в порядке первого появления |
-| uniform'ы `sampler*` | следующий свободный set, binding 0, 1, 2 ... |
-| массивы и uniform'ы пользовательских типов | следующий свободный set, по одному UBO на uniform (`_U_<name>_Block`) |
-| все остальные uniform'ы | один блок `push_constant`, общий для обеих стадий |
+| Ресурс                                     | Куда попадает                                                                 |
+| ------------------------------------------ | ----------------------------------------------------------------------------- |
+| uniform-блоки                              | descriptor set 0 (если есть), binding 0, 1, 2 ... в порядке первого появления |
+| uniform'ы `sampler*`                       | следующий свободный set, binding 0, 1, 2 ...                                  |
+| массивы и uniform'ы пользовательских типов | следующий свободный set, по одному UBO на uniform (`_U_<name>_Block`)         |
+| все остальные uniform'ы                    | один блок `push_constant`, общий для обеих стадий                             |
 
 Ненужные set'ы не выделяются: у шейдера только с сэмплерами они окажутся в set 0.
 
-У блока push-констант **бюджет 128 байт**. Размеры считаются так: `float` / `int` / `uint` / `bool` = 4, `vec2` = 8, `vec3` и `vec4` = 16, `mat2` = 32, `mat3` = 48, `mat4` = 64. Uniform, который уже не помещается, переезжает в собственный UBO, так что ничего не теряется:
+У блока push-констант **бюджет 128 байт**, он считается по настоящим смещениям `std430`: `float` / `int` / `uint` / `bool` занимают 4 байта, `vec2` 8, `vec3` 12 (выравнивание 16), `vec4` 16, `mat2` 16, `mat3` 48, `mat4` 64, плюс отступы выравнивания. Uniform, который уже не помещается, переезжает в собственный UBO, так что ничего не теряется:
 
 ```reas
 uniform mat4 uA;      // push-константа
@@ -455,7 +455,7 @@ PS_OUT main(PS_IN input) {
 }
 ```
 
-а у вершинной стадии есть `cbuffer ReasUniforms : register(b0) { float4x4 uMVP; }`, `VS_IN`, `VS_OUT` и тело `output.position = mul(uMVP, float4(input.aPos, 1.0));`. Содержимое вашего `void main()` становится телом сгенерированного `main`; `return;` внутри него возвращает структуру вывода.
+а у вершинной стадии есть `cbuffer ReasUniforms : register(b0) { float4x4 uMVP; }`, `VS_IN`, `VS_OUT` и тело `output.position = mul(float4(input.aPos, 1.0), uMVP);`. Содержимое вашего `void main()` становится телом сгенерированного `main`; `return;` внутри него возвращает структуру вывода.
 
 **Интерфейс.** Входы и выходы - члены `VS_IN` / `VS_OUT` / `PS_IN` / `PS_OUT`, обращения к ним записываются как `input.name` и `output.name`. `VS_IN` нумеруется с `TEXCOORD0`; `VS_OUT` тоже с `TEXCOORD0`, а каждый вход пикселей берёт семантику выхода вершины с тем же именем, поэтому стадии всегда совпадают. `mat4` занимает четыре индекса, массив - по одному на элемент. Для `flat` varying добавляется `nointerpolation`. Выходы пикселей - `SV_Target`, `SV_Target1`, `SV_Target2` ... в порядке объявления; запись в `gl_FragDepth` добавляет член `float depth : SV_Depth`.
 
@@ -463,27 +463,27 @@ PS_OUT main(PS_IN input) {
 
 **Тела функций и вспомогательный код** конвертируются как текст:
 
-| GLSL | HLSL |
-|---|---|
-| `vec2` `vec3` `vec4` | `float2` `float3` `float4` |
-| `ivec2-4`, `uvec2-4`, `bvec2-4`, `dvec2-4` | `int2-4`, `uint2-4`, `bool2-4`, `double2-4` |
-| `mat2` `mat3` `mat4` | `float2x2` `float3x3` `float4x4` |
-| `matCxR` (C столбцов, R строк) | `floatRxC`, например `mat2x3` - это `float3x2` |
-| `texture(tex, uv)` | `tex.Sample(tex_Smp, uv)`; `tex[i]` для массивов |
-| `textureLod(tex, uv, lod)` | `tex.SampleLevel(tex_Smp, uv, lod)` |
-| `a * b`, где `a` или `b` - матрица | `mul(a, b)`, порядок операндов сохраняется; цепочки вкладываются в порядке вычисления |
-| `mix` `fract` `mod` `dFdx` `dFdy` `inversesqrt` | `lerp` `frac` `fmod` `ddx` `ddy` `rsqrt` |
-| `gl_Position` `gl_FragCoord` `gl_FragDepth` | `output.position` `input.position` `output.depth` |
+| GLSL                                                         | HLSL                                                                                                                                                              |
+| ------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `vec2` `vec3` `vec4`                                         | `float2` `float3` `float4`                                                                                                                                        |
+| `ivec2-4`, `uvec2-4`, `bvec2-4`, `dvec2-4`                   | `int2-4`, `uint2-4`, `bool2-4`, `double2-4`                                                                                                                       |
+| `mat2` `mat3` `mat4`                                         | `float2x2` `float3x3` `float4x4`                                                                                                                                  |
+| `matCxR` (C столбцов, R строк)                               | `floatCxR`: в HLSL-коде матрица хранится транспонированной, поэтому `m[i]` по-прежнему столбец `i`                                                                |
+| `texture(tex, uv)`                                           | `tex.Sample(tex_Smp, uv)`; `tex[i]` для массивов                                                                                                                  |
+| `textureLod(tex, uv, lod)`                                   | `tex.SampleLevel(tex_Smp, uv, lod)`                                                                                                                               |
+| `a * b`, где `a` или `b` - матрица                           | `mul(b, a)`: операнды меняются местами, так как матрицы транспонированы; матрицы в cbuffer объявлены `row_major`, поэтому загружаются те же байты, что и для GLSL |
+| `mix` `fract` `mod` `dFdx` `dFdy` `inversesqrt` `atan(y, x)` | `lerp` `frac` `reas_mod` (семантика GLSL) `ddx` `ddy` `rsqrt` `atan2`                                                                                             |
+| `gl_Position` `gl_FragCoord` `gl_FragDepth`                  | `output.position` `input.position` `output.depth`                                                                                                                 |
 
 Типы сэмплеров отображаются в текстуры так:
 
-| GLSL | HLSL |
-|---|---|
-| `sampler2D` | `Texture2D` |
-| `sampler2DArray` | `Texture2DArray` |
-| `samplerCube`, `samplerCubeArray` | `TextureCube`, `TextureCubeArray` |
-| `sampler3D` | `Texture3D` |
-| `sampler2DShadow` и прочие сэмплеры | `Texture2D` |
+| GLSL                                                   | HLSL                                  |
+| ------------------------------------------------------ | ------------------------------------- |
+| `sampler2D`                                            | `Texture2D`                           |
+| `sampler2DArray`                                       | `Texture2DArray`                      |
+| `samplerCube`, `samplerCubeArray`                      | `TextureCube`, `TextureCubeArray`     |
+| `sampler3D`                                            | `Texture3D`                           |
+| `sampler2DShadow` и прочие сэмплеры                    | `Texture2D`                           |
 | `usampler2D`, `isampler2D` (и остальные целочисленные) | `Texture2D<uint4>`, `Texture2D<int4>` |
 
 `*` превращается в `mul` только когда REAS знает, что операнд - матрица: uniform, вход, член блока, локальная переменная или параметр функции, объявленные как `mat*`, конструктор `mat*(...)` или результат предыдущего `mul` в том же выражении. Результат произвольного вызова функции неизвестен, поэтому `rotation(a) * v` остаётся обычным `*`.
@@ -518,42 +518,42 @@ reas_shader_ast_free(&ast);
 
 ### `reas.h`
 
-| Функция | Возвращает |
-|---|---|
-| `reas_translate_source(source, target)` | `reas_result_t` |
-| `reas_translate_file(path, target)` | `reas_result_t` (ошибка `Could not read file: ...`, если файл не прочитан) |
-| `reas_translate_all(source)` | `reas_all_targets_t` с результатами `gl33`, `vulkan` и `hlsl`; исходник разбирается один раз |
-| `reas_target_name(target)` | читаемое имя цели, `"Unknown"` для всего остального |
-| `reas_stage_free(&stage)` | освобождает `source` и `error` и обнуляет стадию; `NULL` допустим |
-| `reas_result_free(&result)` | освобождает обе стадии, `name` и `error`, обнуляет результат; `NULL` допустим |
-| `reas_all_targets_free(&all)` | освобождает все три результата; `NULL` допустим |
+| Функция                                 | Возвращает                                                                                   |
+| --------------------------------------- | -------------------------------------------------------------------------------------------- |
+| `reas_translate_source(source, target)` | `reas_result_t`                                                                              |
+| `reas_translate_file(path, target)`     | `reas_result_t` (ошибка `Could not read file: ...`, если файл не прочитан)                   |
+| `reas_translate_all(source)`            | `reas_all_targets_t` с результатами `gl33`, `vulkan` и `hlsl`; исходник разбирается один раз |
+| `reas_target_name(target)`              | читаемое имя цели, `"Unknown"` для всего остального                                          |
+| `reas_stage_free(&stage)`               | освобождает `source` и `error` и обнуляет стадию; `NULL` допустим                            |
+| `reas_result_free(&result)`             | освобождает обе стадии, `name` и `error`, обнуляет результат; `NULL` допустим                |
+| `reas_all_targets_free(&all)`           | освобождает все три результата; `NULL` допустим                                              |
 
-| Тип | Поля |
-|---|---|
-| `reas_target_t` | `REAS_TARGET_OPENGL33` (0), `REAS_TARGET_VULKAN` (1), `REAS_TARGET_HLSL` (2) |
-| `reas_stage_t` | `char *source`, `bool ok`, `char *error` |
-| `reas_result_t` | `reas_stage_t vertex`, `reas_stage_t fragment`, `bool ok`, `char *name`, `char *error` |
-| `reas_all_targets_t` | `reas_result_t gl33`, `vulkan`, `hlsl` |
+| Тип                  | Поля                                                                                   |
+| -------------------- | -------------------------------------------------------------------------------------- |
+| `reas_target_t`      | `REAS_TARGET_OPENGL33` (0), `REAS_TARGET_VULKAN` (1), `REAS_TARGET_HLSL` (2)           |
+| `reas_stage_t`       | `char *source`, `bool ok`, `char *error`                                               |
+| `reas_result_t`      | `reas_stage_t vertex`, `reas_stage_t fragment`, `bool ok`, `char *name`, `char *error` |
+| `reas_all_targets_t` | `reas_result_t gl33`, `vulkan`, `hlsl`                                                 |
 
 `reas_result_t.ok` равно `true` только если обе стадии `ok`. `name` - имя шейдера (`NULL`, если исходник не удалось разобрать). У упавшей стадии `source == NULL`, а причина лежит в `error`; вторая стадия при этом не страдает. Все строки выделены через `malloc` и принадлежат результату.
 
 ### Парсер и кодогенератор
 
-| Заголовок | Функция | Назначение |
-|---|---|---|
-| `reas_ast.h` | `reas_parse(src)` | разобрать текст `.reas` в `reas_shader_ast_t` (при ошибке заполняется `parse_error`) |
-| `reas_ast.h` | `reas_shader_ast_init / reas_shader_ast_free` | обнулить / освободить AST |
-| `reas_ast.h` | `reas_parse_variable_decl(line, &var)` | разобрать одну строку объявления; освободите переменную через `reas_var_free`, даже если вернулось `false` |
-| `reas_ast.h` | `reas_is_known_glsl_type / reas_is_sampler_type` | запросы о типах |
-| `reas_ast.h` | `reas_location_slots_for(type)` | сколько location'ов занимает тип (`mat2` = 2, `mat3` = 3, `mat4` = 4, остальные 1) |
-| `reas_ast.h` | `reas_glsl_scalar_pc_size(type)` | байты push-констант, засчитываемые в бюджет |
-| `reas_ast.h` | `reas_glsl_type_to_hlsl / reas_glsl_sampler_to_hlsl` | отображение типов |
-| `reas_codegen.h` | `reas_compile(&ast, target)` | сгенерировать обе стадии одной цели из AST |
-| `reas_codegen.h` | `reas_gen_<opengl33\|vulkan\|hlsl>_<vertex\|fragment>(&ast)` | сгенерировать одну стадию |
-| `reas_str.h` | `reas_sb_*` | растущий строковый буфер (`init`, `init_cap`, `append`, `append_len`, `append_c`, `append_int`, `clear`, `detach`, `free`) |
-| `reas_str.h` | `reas_strdup`, `reas_strndup`, `reas_trim_dup`, `reas_starts_with`, `reas_is_ident_char` | строковые помощники |
-| `reas_str.h` | `reas_replace_all`, `reas_replace_word`, `reas_replace_assignment_alias` | переписывание, которое используют генераторы |
-| `reas_str.h` | `reas_load_file(path)` | прочитать файл целиком (mmap); `NULL` при ошибке, `""` для пустого файла |
+| Заголовок        | Функция                                                                                  | Назначение                                                                                                                 |
+| ---------------- | ---------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `reas_ast.h`     | `reas_parse(src)`                                                                        | разобрать текст `.reas` в `reas_shader_ast_t` (при ошибке заполняется `parse_error`)                                       |
+| `reas_ast.h`     | `reas_shader_ast_init / reas_shader_ast_free`                                            | обнулить / освободить AST                                                                                                  |
+| `reas_ast.h`     | `reas_parse_variable_decl(line, &var)`                                                   | разобрать одну строку объявления; освободите переменную через `reas_var_free`, даже если вернулось `false`                 |
+| `reas_ast.h`     | `reas_is_known_glsl_type / reas_is_sampler_type`                                         | запросы о типах                                                                                                            |
+| `reas_ast.h`     | `reas_location_slots_for(type)`                                                          | сколько location'ов занимает тип (`mat2` = 2, `mat3` = 3, `mat4` = 4, остальные 1)                                         |
+| `reas_ast.h`     | `reas_glsl_scalar_pc_size(type)`                                                         | байты push-констант, засчитываемые в бюджет                                                                                |
+| `reas_ast.h`     | `reas_glsl_type_to_hlsl / reas_glsl_sampler_to_hlsl`                                     | отображение типов                                                                                                          |
+| `reas_codegen.h` | `reas_compile(&ast, target)`                                                             | сгенерировать обе стадии одной цели из AST                                                                                 |
+| `reas_codegen.h` | `reas_gen_<opengl33\|vulkan\|hlsl>_<vertex\|fragment>(&ast)`                             | сгенерировать одну стадию                                                                                                  |
+| `reas_str.h`     | `reas_sb_*`                                                                              | растущий строковый буфер (`init`, `init_cap`, `append`, `append_len`, `append_c`, `append_int`, `clear`, `detach`, `free`) |
+| `reas_str.h`     | `reas_strdup`, `reas_strndup`, `reas_trim_dup`, `reas_starts_with`, `reas_is_ident_char` | строковые помощники                                                                                                        |
+| `reas_str.h`     | `reas_replace_all`, `reas_replace_word`, `reas_replace_assignment_alias`                 | переписывание, которое используют генераторы                                                                               |
+| `reas_str.h`     | `reas_load_file(path)`                                                                   | прочитать файл целиком (mmap); `NULL` при ошибке, `""` для пустого файла                                                   |
 
 В `reas.h` есть защита `extern "C"` для C++. В остальных заголовках её нет; из C++ подключайте их внутри `extern "C" { ... }`.
 
@@ -561,11 +561,11 @@ reas_shader_ast_free(&ast);
 
 Глобального состояния нет: каждый вызов выделяет нужное и возвращает вам. Входные данные никогда не изменяются. Независимые трансляции можно выполнять одновременно.
 
-| Ограничение | Значение |
-|---|---|
-| Бюджет push-констант Vulkan | 128 байт (`VULKAN_PUSH_CONSTANT_BUDGET_BYTES` в `reas_codegen.c`) |
-| Слотов массива сэмплеров в помощнике OpenGL 3.3 | объявленный размер (16, если он не простое число) |
-| Длина типа / имени поля uniform-блока | по 127 символов |
+| Ограничение                                     | Значение                                                          |
+| ----------------------------------------------- | ----------------------------------------------------------------- |
+| Бюджет push-констант Vulkan                     | 128 байт (`VULKAN_PUSH_CONSTANT_BUDGET_BYTES` в `reas_codegen.c`) |
+| Слотов массива сэмплеров в помощнике OpenGL 3.3 | объявленный размер (16, если он не простое число)                 |
+| Длина типа / имени поля uniform-блока           | по 127 символов                                                   |
 
 ---
 
@@ -605,16 +605,16 @@ c++ -std=c++17 -pthread -I. -Itests tests/test_*.cxx reas*.o -o reas_tests
 ./reas_tests
 ```
 
-| Набор | Что покрывает |
-|---|---|
-| `api` | `reas.h`: все точки входа, тексты ошибок, частичные результаты, владение памятью, обработка `NULL`, BOM / CRLF, одновременное использование |
-| `ast-utils` | таблицы типов: известные типы, сэмплеры, слоты location'ов, размеры push-констант, отображение GLSL в HLSL |
-| `str` | строковый буфер, обрезка, замена слов и присваиваний, загрузка файлов (пустой, большой, UTF-8, отсутствующий) |
-| `parser` | стадии, комментарии, ошибки с номерами строк, переменные, массивы, `flat`, «сырой» код, uniform-блоки, `uniform(set, binding)` |
-| `opengl33` | location'ы, varying, блоки, алиасы, встроенные значения, объявления выходов, помощник массива сэмплеров, проброс кода |
-| `vulkan` | location'ы, push-константы и бюджет 128 байт, set'ы и binding'и, явное размещение, uniform'ы пользовательских типов |
-| `hlsl` | регистры, семантики, cbuffer'ы, отображение текстур, переименование встроенных функций, встроенные значения |
-| `regressions` | по одному случаю на каждый найденный и исправленный дефект, чтобы он не вернулся |
+| Набор         | Что покрывает                                                                                                                               |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| `api`         | `reas.h`: все точки входа, тексты ошибок, частичные результаты, владение памятью, обработка `NULL`, BOM / CRLF, одновременное использование |
+| `ast-utils`   | таблицы типов: известные типы, сэмплеры, слоты location'ов, размеры push-констант, отображение GLSL в HLSL                                  |
+| `str`         | строковый буфер, обрезка, замена слов и присваиваний, загрузка файлов (пустой, большой, UTF-8, отсутствующий)                               |
+| `parser`      | стадии, комментарии, ошибки с номерами строк, переменные, массивы, `flat`, «сырой» код, uniform-блоки, `uniform(set, binding)`              |
+| `opengl33`    | location'ы, varying, блоки, алиасы, встроенные значения, объявления выходов, помощник массива сэмплеров, проброс кода                       |
+| `vulkan`      | location'ы, push-константы и бюджет 128 байт, set'ы и binding'и, явное размещение, uniform'ы пользовательских типов                         |
+| `hlsl`        | регистры, семантики, cbuffer'ы, отображение текстур, переименование встроенных функций, встроенные значения                                 |
+| `regressions` | по одному случаю на каждый найденный и исправленный дефект, чтобы он не вернулся                                                            |
 
 ### Проверка сгенерированных шейдеров
 
@@ -638,7 +638,7 @@ c++ -std=c++17 -pthread -I. -Itests tests/test_*.cxx reas*.o -o reas_tests
 ## Где REAS уступает
 
 - Это транслятор на уровне исходного кода, а не компилятор: он не проверяет типы и не валидирует шейдеры. Ошибки в вашем GLSL проявятся, когда драйвер или `glslang` скомпилирует сгенерированный текст
-- Тела HLSL конвертируются как текст, по правилам, а не полным парсером. Произведения матриц превращаются в `mul()` только когда известно, что операнд - матрица (см. выше); функции GLSL без аналога в HLSL (`texelFetch`, теневая выборка, `atan(y, x)`, `gl_VertexID`, ...) не переводятся; `mod` становится `fmod`, который иначе обращается с отрицательными числами; вспомогательные функции не могут читать varying напрямую, потому что в HLSL нет глобальных входов - передавайте их аргументами
+- Тела HLSL конвертируются как текст, по правилам, а не полным парсером. Произведения матриц превращаются в `mul()` только когда известно, что операнд - матрица (см. выше). `texelFetch`, `textureSize`, `textureGrad`, bias и `sampler2DShadow` переводятся (теневому сэмплеру нужен `SamplerComparisonState`); выборки с offset и проективные, `gl_VertexID` и подобные - нет. Целочисленные сэмплеры в HLSL нельзя читать через `Sample`, используйте `texelFetch`. Глубина clip space (`-1..1` в GL, `0..1` в D3D и Vulkan) и направление оси Y кадра не корректируются.
 - Есть только стадии `vertex` и `fragment`; остальные блоки стадий пропускаются
 - Одно объявление на строку
 - `attribute` и `varying` разбираются, но не выводятся; пишите `in` / `out`

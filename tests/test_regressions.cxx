@@ -272,3 +272,47 @@ TEST_SUITE("regressions")
         CHECK(a.ast.vertex.ubos[0].field_count == 2);
     }
 }
+
+TEST_SUITE("regressions")
+{
+    TEST_CASE("several declarations on one line are all kept")
+    {
+        Out o = hlsl(shader("uniform float a; uniform float b, c;\nvoid main() { position = vec4(a + b + c); }",
+                            FS_MAIN));
+        REQUIRE(o.ok);
+        CHECK(has(o.vs, "float a;\n    float b;\n    float c;"));
+    }
+
+    TEST_CASE("Vulkan push constants are budgeted by their real std430 offsets")
+    {
+        std::string decl;
+        for (int i = 0; i < 6; ++i)
+            decl += "uniform float a" + std::to_string(i) + ";\nuniform vec4 b" + std::to_string(i) + ";\n";
+        Out o = vulkan(shader(decl + "void main() { position = vec4(0.0); }", FS_MAIN));
+        REQUIRE(o.ok);
+        CHECK(has(o.vs, "_U_b4_Block")); // would start at byte 144
+    }
+
+    TEST_CASE("HLSL: pixel inputs list every vertex output, in the same order")
+    {
+        Out o = hlsl(shader("out vec2 vA;\nout vec3 vB;\nvoid main() { position = vec4(0.0); }",
+                            "in vec3 vB;\nvoid main() { color = vec4(vB, 1.0); }"));
+        REQUIRE(o.ok);
+        CHECK(has(o.fs, "float2 vA : TEXCOORD0;\n    float3 vB : TEXCOORD1;"));
+    }
+
+    TEST_CASE("HLSL: cbuffer members keep their std140 offsets")
+    {
+        Out o = hlsl(shader("uniform block B b\n{\n    float x;\n    vec2 y;\n}\n"
+                            "void main() { position = vec4(b.x, b.y, 1.0); }",
+                            FS_MAIN));
+        REQUIRE(o.ok);
+        CHECK(has(o.vs, "float2 y : packoffset(c0.z);"));
+    }
+
+    TEST_CASE("a uniform block without a name is an error, not a crash")
+    {
+        Out o = vulkan(shader("uniform block\nvoid main() { position = vec4(0.0); }", FS_MAIN));
+        CHECK_FALSE(o.ok);
+    }
+}

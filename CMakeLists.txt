@@ -6,10 +6,6 @@ project(reas
 
 include(GNUInstallDirs)
 
-# ---------------------------------------------------------------------------------------------
-# Options
-# ---------------------------------------------------------------------------------------------
-
 option(REAS_BUILD_SHARED
        "Build a shared library (.so / .dylib / .dll) instead of a static one (.a / .lib)" OFF)
 option(REAS_BUILD_TESTS "Build the doctest test-suite (needs a C++17 compiler)" OFF)
@@ -28,10 +24,6 @@ if(REAS_IS_TOP_LEVEL AND NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
     set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
 endif()
 
-# ---------------------------------------------------------------------------------------------
-# Platform and compiler
-# ---------------------------------------------------------------------------------------------
-
 if(WIN32)
     set(REAS_PLATFORM "Windows")
 elseif(APPLE)
@@ -42,14 +34,11 @@ else()
     set(REAS_PLATFORM "${CMAKE_SYSTEM_NAME}")
 endif()
 
-# True for clang-cl and cl.exe: the compiler that takes /W3 style options.
 set(REAS_MSVC_STYLE OFF)
 if(MSVC)
     set(REAS_MSVC_STYLE ON)
 endif()
 
-# reas_codegen.c uses GNU statement expressions ({ ... }), which plain cl.exe does not support.
-# GCC, Clang, MinGW-w64 and clang-cl do.
 if(CMAKE_C_COMPILER_ID STREQUAL "MSVC" AND NOT REAS_ALLOW_CL_EXE)
     message(FATAL_ERROR
         "REAS uses GNU statement expressions and cannot be built with cl.exe.\n"
@@ -63,17 +52,11 @@ if(REAS_ENABLE_SANITIZERS AND (MINGW OR REAS_MSVC_STYLE))
     message(FATAL_ERROR "REAS_ENABLE_SANITIZERS is only supported with GCC / Clang on Linux and macOS.")
 endif()
 
-# All binaries of the build tree end up together, so a shared library sits next to the tests
-# (this is what lets reas.dll be found on Windows without touching PATH).
 if(REAS_IS_TOP_LEVEL)
     set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
     set(CMAKE_LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib")
     set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib")
 endif()
-
-# ---------------------------------------------------------------------------------------------
-# The library
-# ---------------------------------------------------------------------------------------------
 
 set(REAS_SOURCES
     source/reas.c
@@ -102,25 +85,17 @@ set_target_properties(reas PROPERTIES
     C_STANDARD 11
     C_STANDARD_REQUIRED ON
     C_EXTENSIONS OFF
-    # a static libreas.a can then be linked into a shared object as well
     POSITION_INDEPENDENT_CODE ON)
 
 if(WIN32 AND REAS_BUILD_SHARED)
     set_target_properties(reas PROPERTIES
-        # the headers carry no dllexport markers, so export every symbol of the .obj files
         WINDOWS_EXPORT_ALL_SYMBOLS ON
-        # reas.dll on every Windows toolchain (MinGW would otherwise name it libreas.dll)
         PREFIX "")
 endif()
 
 if(MINGW)
-    # keep the DLL free of libgcc_s_*.dll
     target_link_options(reas PRIVATE -static-libgcc)
 endif()
-
-# ---------------------------------------------------------------------------------------------
-# Warnings and sanitizers
-# ---------------------------------------------------------------------------------------------
 
 function(reas_configure_target target)
     if(REAS_MSVC_STYLE)
@@ -142,10 +117,6 @@ function(reas_configure_target target)
 endfunction()
 
 reas_configure_target(reas)
-
-# ---------------------------------------------------------------------------------------------
-# Tests
-# ---------------------------------------------------------------------------------------------
 
 if(REAS_BUILD_TESTS)
     enable_language(CXX)
@@ -176,14 +147,11 @@ if(REAS_BUILD_TESTS)
     target_link_libraries(reas_tests PRIVATE reas Threads::Threads)
 
     if(MINGW)
-        # runnable without libstdc++-6.dll / libwinpthread-1.dll next to it
         target_link_options(reas_tests PRIVATE -static)
     endif()
 
     reas_configure_target(reas_tests)
 
-    # Optional: if glslangValidator is installed, every tests/shaders/*.reas is translated for each
-    # target and the generated source is validated (GLSL 330, Vulkan GLSL 450, HLSL).
     find_program(REAS_GLSLANG_VALIDATOR NAMES glslangValidator glslang)
     if(REAS_GLSLANG_VALIDATOR AND NOT CMAKE_CROSSCOMPILING)
         add_executable(reas_dump tests/tools/reas_dump.c)
@@ -210,16 +178,11 @@ if(REAS_BUILD_TESTS)
         message(STATUS "REAS: glslangValidator not found, skipping validation of generated shaders")
     endif()
 
-    # One ctest entry for everything, plus one per area for quick filtering.
     add_test(NAME reas COMMAND reas_tests)
     foreach(suite api ast-utils str parser opengl33 vulkan hlsl regressions)
         add_test(NAME reas.${suite} COMMAND reas_tests --test-suite=${suite})
     endforeach()
 endif()
-
-# ---------------------------------------------------------------------------------------------
-# Install
-# ---------------------------------------------------------------------------------------------
 
 if(REAS_INSTALL)
     install(TARGETS reas
@@ -230,16 +193,11 @@ if(REAS_INSTALL)
 
     install(FILES ${REAS_HEADERS} DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/reas)
 
-    # find_package(reas CONFIG REQUIRED)  ->  target_link_libraries(app PRIVATE reas::reas)
     install(EXPORT reasTargets
         FILE reasConfig.cmake
         NAMESPACE reas::
         DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/reas)
 endif()
-
-# ---------------------------------------------------------------------------------------------
-# Summary
-# ---------------------------------------------------------------------------------------------
 
 if(REAS_BUILD_SHARED)
     set(REAS_LIB_KIND "shared")

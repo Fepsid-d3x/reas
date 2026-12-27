@@ -217,9 +217,9 @@ const char *reas_glsl_type_to_hlsl(const char *g)
     if (strlen(g) == 6 && strncmp(g, "mat", 3) == 0 && g[3] >= '2' && g[3] <= '4' && g[4] == 'x' &&
         g[5] >= '2' && g[5] <= '4')
     {
-        static const char *const k_mats[3][3] = {{"float2x2", "float3x2", "float4x2"},
-                                                 {"float2x3", "float3x3", "float4x3"},
-                                                 {"float2x4", "float3x4", "float4x4"}};
+        static const char *const k_mats[3][3] = {{"float2x2", "float2x3", "float2x4"},
+                                                 {"float3x2", "float3x3", "float3x4"},
+                                                 {"float4x2", "float4x3", "float4x4"}};
         return k_mats[g[3] - '2'][g[5] - '2'];
     }
 
@@ -601,6 +601,8 @@ bool reas_parse_variable_decl(const char *line, reas_var_t *out)
     }
     if (idx + 1 >= tok_count)
     {
+        free(out->qualifier);
+        out->qualifier = NULL;
         for (size_t i = 0; i < tok_count; ++i)
             free(tokens[i]);
         free(tokens);
@@ -681,6 +683,8 @@ static char *trim_nocomment(const char *line, size_t len)
     return t;
 }
 
+static bool is_precision_word(const char *p, size_t n);
+
 static reas_ubo_block_t parse_ubo_block(const char *header, const char *body)
 {
     reas_ubo_block_t ubo;
@@ -713,56 +717,32 @@ static reas_ubo_block_t parse_ubo_block(const char *header, const char *body)
         free(htokens[i]);
     free(htokens);
 
-    reas_sb_t stmt;
-    reas_sb_init(&stmt);
     char *clean_body = strip_comments(body);
-    const char *bp = clean_body;
-    while (*bp)
+    for (const char *bp = clean_body; *bp;)
     {
-        if (*bp == ';')
+        const char *end = strchr(bp, ';');
+        size_t len = end ? (size_t)(end - bp) : strlen(bp);
+        char *stmt = reas_trim_dup(bp, len);
+        bp += len + (end ? 1 : 0);
+
+        char type[128] = {0};
+        int used = 0;
+        const char *names = stmt;
+        while (sscanf(names, " %127s%n", type, &used) == 1)
         {
-            char *tl = reas_trim_dup(stmt.data, stmt.len);
-            reas_sb_clear(&stmt);
-            if (tl && *tl && !reas_starts_with(tl, "//") && !reas_starts_with(tl, "/*"))
-            {
-                char ftype[128] = {0}, fname[128] = {0};
-                if (sscanf(tl, "%127s %127s", ftype, fname) == 2)
-                {
-                    size_t fnlen = strlen(fname);
-                    while (fnlen > 0 && (fname[fnlen - 1] == ';' || fname[fnlen - 1] == ','))
-                    {
-                        fname[--fnlen] = '\0';
-                    }
-                    if (ubo.field_count + 1 > ubo.field_cap)
-                    {
-                        ubo.field_cap = ubo.field_cap ? ubo.field_cap * 2 : 4;
-                        ubo.fields = (reas_ubo_field_t *)realloc(
-                            ubo.fields, ubo.field_cap * sizeof(reas_ubo_field_t));
-                    }
-                    ubo.fields[ubo.field_count].type = reas_strdup(ftype);
-                    ubo.fields[ubo.field_count].name = reas_strdup(fname);
-                    ubo.field_count++;
-                }
-            }
-            free(tl);
+            names += used;
+            if (!is_precision_word(type, strlen(type)))
+                break;
         }
-        else
+        while (*names)
         {
-            reas_sb_append_c(&stmt, *bp);
-        }
-        bp++;
-    }
-    char *tl = reas_trim_dup(stmt.data, stmt.len);
-    reas_sb_free(&stmt);
-    if (tl && *tl && !reas_starts_with(tl, "//") && !reas_starts_with(tl, "/*"))
-    {
-        char ftype[128] = {0}, fname[128] = {0};
-        if (sscanf(tl, "%127s %127s", ftype, fname) == 2)
-        {
-            size_t fnlen = strlen(fname);
-            while (fnlen > 0 && (fname[fnlen - 1] == ';' || fname[fnlen - 1] == ','))
+            size_t n = strcspn(names, ",");
+            char *name = reas_trim_dup(names, n);
+            names += n + (names[n] == ',' ? 1 : 0);
+            if (!*name)
             {
-                fname[--fnlen] = '\0';
+                free(name);
+                continue;
             }
             if (ubo.field_count + 1 > ubo.field_cap)
             {
@@ -770,12 +750,12 @@ static reas_ubo_block_t parse_ubo_block(const char *header, const char *body)
                 ubo.fields = (reas_ubo_field_t *)realloc(ubo.fields,
                                                          ubo.field_cap * sizeof(reas_ubo_field_t));
             }
-            ubo.fields[ubo.field_count].type = reas_strdup(ftype);
-            ubo.fields[ubo.field_count].name = reas_strdup(fname);
+            ubo.fields[ubo.field_count].type = reas_strdup(type);
+            ubo.fields[ubo.field_count].name = name;
             ubo.field_count++;
         }
+        free(stmt);
     }
-    free(tl);
     free(clean_body);
 
     return ubo;
@@ -833,8 +813,10 @@ static int extract_explicit_set(char **tl_inout, int *out_binding)
     }
     reas_sb_free(&compact);
 
-    if (set_val < 0)
+    if (set_val < 0 && bind_val < 0)
         return -1;
+    if (set_val < 0)
+        set_val = 0;
     if (out_binding)
         *out_binding = bind_val;
 
@@ -851,6 +833,174 @@ static int extract_explicit_set(char **tl_inout, int *out_binding)
     return set_val;
 }
 
+static bool is_precision_word(const char *p, size_t n)
+{
+    return (n == 5 && strncmp(p, "highp", 5) == 0) || (n == 7 && strncmp(p, "mediump", 7) == 0) ||
+           (n == 4 && strncmp(p, "lowp", 4) == 0);
+}
+
+static void split_one_line(reas_sb_t *out, const char *line)
+{
+    reas_sb_t prefix;
+    reas_sb_init(&prefix);
+    int depth = 0;
+    const char *start = line;
+    for (const char *c = line;; ++c)
+    {
+        if (*c == '(' || *c == '[' || *c == '{')
+            depth++;
+        else if (*c == ')' || *c == ']' || *c == '}')
+            depth--;
+        bool stop = *c == '\0' || (depth == 0 && (*c == ';' || *c == ','));
+        if (!stop)
+            continue;
+
+        char *piece = reas_trim_dup(start, (size_t)(c - start));
+        if (*piece)
+        {
+            if (prefix.len) // a further name of a `type a, b` list
+                reas_sb_append(out, prefix.data);
+            reas_sb_append(out, piece);
+            if (*c)
+                reas_sb_append(out, ";\n");
+
+            if (*c == ',' && !prefix.len)
+            {
+                size_t n = strlen(piece);
+                while (n > 0 && piece[n - 1] == ']')
+                {
+                    while (n > 0 && piece[n - 1] != '[')
+                        n--;
+                    if (n > 0)
+                        n--;
+                    while (n > 0 && isspace((unsigned char)piece[n - 1]))
+                        n--;
+                }
+                while (n > 0 && reas_is_ident_char(piece[n - 1]))
+                    n--;
+                reas_sb_append_len(&prefix, piece, n);
+            }
+        }
+        free(piece);
+        if (*c != ',')
+            reas_sb_clear(&prefix);
+        if (!*c)
+            break;
+        start = c + 1;
+    }
+    reas_sb_append_c(out, '\n');
+    reas_sb_free(&prefix);
+}
+
+static char *normalize_declarations(const char *src)
+{
+    reas_sb_t out;
+    reas_sb_init(&out);
+    int depth = 0;
+    bool in_comment = false;
+    const char *p = src;
+    while (*p)
+    {
+        const char *eol = strchr(p, '\n');
+        size_t len = eol ? (size_t)(eol - p) : strlen(p);
+        char *line = reas_strndup(p, len);
+        p = eol ? eol + 1 : p + len;
+
+        // the line without comments, tracking `/* ... */` across lines
+        reas_sb_t code;
+        reas_sb_init(&code);
+        reas_sb_append(&code, "");
+        bool was_in_comment = in_comment;
+        for (const char *c = line; *c; ++c)
+        {
+            if (in_comment)
+            {
+                if (c[0] == '*' && c[1] == '/')
+                    in_comment = false, c++;
+            }
+            else if (c[0] == '/' && c[1] == '/')
+                break;
+            else if (c[0] == '/' && c[1] == '*')
+                in_comment = true, c++, reas_sb_append_c(&code, ' ');
+            else
+                reas_sb_append_c(&code, *c);
+        }
+
+        char *tl = reas_trim_dup(code.data, code.len);
+        char word[32] = {0};
+        sscanf(tl, "%31[A-Za-z_]", word);
+        static const char *const quals[] = {
+            "in", "out", "uniform", "flat", "attribute", "varying", "centroid", "sample"};
+        bool is_qual = false;
+        for (size_t i = 0; i < sizeof(quals) / sizeof(quals[0]); ++i)
+            is_qual = is_qual || strcmp(word, quals[i]) == 0;
+
+        if (depth == 0 && !was_in_comment && !in_comment && is_qual && !strchr(tl, '{') &&
+            !strchr(tl, '=') && !reas_starts_with(tl, "uniform block") &&
+            !reas_starts_with(tl, "uniform Block"))
+        {
+            reas_sb_t decl;
+            reas_sb_init(&decl);
+            reas_sb_append(&decl, "");
+            for (const char *c = tl; *c;)
+            {
+                if (reas_is_ident_char(*c))
+                {
+                    const char *w = c;
+                    while (reas_is_ident_char(*c))
+                        c++;
+                    if (!is_precision_word(w, (size_t)(c - w)))
+                        reas_sb_append_len(&decl, w, (size_t)(c - w));
+                }
+                else
+                    reas_sb_append_c(&decl, *c++);
+            }
+            split_one_line(&out, decl.data);
+            reas_sb_free(&decl);
+        }
+        else
+        {
+            reas_sb_append(&out, line);
+            reas_sb_append_c(&out, '\n');
+        }
+        for (const char *c = tl; *c; ++c)
+            depth += (*c == '{') - (*c == '}');
+        reas_sb_free(&code);
+        free(line);
+        free(tl);
+    }
+    return reas_sb_detach(&out);
+}
+
+static const char *find_main(const char *s)
+{
+    for (const char *p = s; *p; ++p)
+    {
+        if (p[0] == '/' && p[1] == '/')
+        {
+            while (p[1] && p[1] != '\n')
+                p++;
+        }
+        else if (p[0] == '/' && p[1] == '*')
+        {
+            const char *e = strstr(p + 2, "*/");
+            if (!e)
+                break;
+            p = e + 1;
+        }
+        else if (strncmp(p, "void", 4) == 0 && isspace((unsigned char)p[4]) &&
+                 (p == s || !reas_is_ident_char(p[-1])))
+        {
+            const char *q = p + 4;
+            while (isspace((unsigned char)*q))
+                q++;
+            if (strncmp(q, "main", 4) == 0 && !reas_is_ident_char(q[4]))
+                return p;
+        }
+    }
+    return NULL;
+}
+
 static reas_stage_ast_t parse_stage(const char *block_body)
 {
     reas_stage_ast_t stage;
@@ -860,7 +1010,7 @@ static reas_stage_ast_t parse_stage(const char *block_body)
     if (!block_body)
         return stage;
 
-    const char *main_pos = strstr(block_body, "void main");
+    const char *main_pos = find_main(block_body);
     char *decl_part = NULL;
     if (main_pos)
     {
@@ -877,6 +1027,10 @@ static reas_stage_ast_t parse_stage(const char *block_body)
     reas_sb_init(&raw_acc);
 
     bool in_block_comment = false;
+    char *normalized = normalize_declarations(decl_part);
+    free(decl_part);
+    decl_part = normalized;
+
     const char *p = decl_part;
     while (*p)
     {

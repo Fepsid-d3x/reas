@@ -95,8 +95,8 @@ TEST_SUITE("hlsl")
         REQUIRE(o.ok);
         CHECK(has(o.vs, "uint SE_VERTEX_ID : SV_VertexID;"));
         CHECK(has(o.vs, "uint SE_INSTANCE_ID : SV_InstanceID;"));
-        CHECK(has(o.vs, "float(input.SE_VERTEX_ID)"));
-        CHECK(has(o.vs, "float(input.SE_INSTANCE_ID)"));
+        CHECK(has(o.vs, "float(int(input.SE_VERTEX_ID))"));
+        CHECK(has(o.vs, "float(int(input.SE_INSTANCE_ID))"));
     }
 
     TEST_CASE("system-value inputs are omitted when unused")
@@ -122,7 +122,7 @@ TEST_SUITE("hlsl")
         Out o = hlsl(shader(VS_MAIN, "void main() { color = vec4(1.0); }"));
         REQUIRE(o.ok);
         CHECK(has(o.fs, "struct PS_OUT {\n    float4 color : SV_Target;\n};"));
-        CHECK(has(o.fs, "output.color = float4(1.0);"));
+        CHECK(has(o.fs, "output.color = ((float4)(1.0));"));
     }
 
     TEST_CASE("fragment output: an explicit out named color")
@@ -130,7 +130,7 @@ TEST_SUITE("hlsl")
         Out o = hlsl(shader(VS_MAIN, "out vec4 color;\nvoid main() { color = vec4(1.0); }"));
         REQUIRE(o.ok);
         CHECK(has(o.fs, "struct PS_OUT {\n    float4 color : SV_Target;\n};"));
-        CHECK(has(o.fs, "output.color = float4(1.0);"));
+        CHECK(has(o.fs, "output.color = ((float4)(1.0));"));
     }
 
     // ------------------------------------------------------------------ textures
@@ -173,7 +173,9 @@ TEST_SUITE("hlsl")
             Out o = hlsl(shader_fs(std::string("uniform ") + c.glsl + " uS;"));
             REQUIRE(o.ok);
             CHECK(has(o.fs, std::string(c.hlsl) + " uS : register(t0);"));
-            CHECK(has(o.fs, "SamplerState uS_Smp : register(s0);"));
+            const bool shadow = std::string(c.glsl) == "sampler2DShadow";
+            CHECK(has(o.fs, std::string(shadow ? "SamplerComparisonState" : "SamplerState") +
+                                " uS_Smp : register(s0);"));
         }
     }
 
@@ -193,7 +195,7 @@ TEST_SUITE("hlsl")
             "uniform block Camera cam\n{\n    mat4 view;\n    mat4 proj;\n    vec4 eye;\n}"));
         REQUIRE(o.ok);
         CHECK(has(o.vs,
-                  "cbuffer Camera : register(b0) {\n    float4x4 view;\n    float4x4 proj;\n    "
+                  "cbuffer Camera : register(b0) {\n    row_major float4x4 view;\n    row_major float4x4 proj;\n    "
                   "float4 eye;\n};"));
     }
 
@@ -287,7 +289,7 @@ TEST_SUITE("hlsl")
         REQUIRE(o.ok);
         CHECK(has(o.fs, "lerp(0.0, 1.0, 0.5)"));
         CHECK(has(o.fs, "frac(1.5)"));
-        CHECK(has(o.fs, "fmod(5.0, 2.0)"));
+        CHECK(has(o.fs, "reas_mod(5.0, 2.0)"));
         CHECK(has(o.fs, "ddx(a)"));
         CHECK(has(o.fs, "ddy(a)"));
         CHECK(has(o.fs, "rsqrt(4.0)"));
@@ -318,7 +320,7 @@ TEST_SUITE("hlsl")
                             "    gl_FragDepth = 0.5;\n"
                             "    color = p;\n}"));
         REQUIRE(o.ok);
-        CHECK(has(o.vs, "output.position = float4(0.0);"));
+        CHECK(has(o.vs, "output.position = ((float4)(0.0));"));
         CHECK(has(o.fs, "float4 p = input.position;"));
         CHECK(has(o.fs, "output.depth = 0.5;"));
 
@@ -337,7 +339,7 @@ TEST_SUITE("hlsl")
                             "= vec2(0.0); position.z *= 0.5; }",
                             FS_MAIN));
         REQUIRE(o.ok);
-        CHECK(has(o.vs, "output.position.xy = float2(0.0);"));
+        CHECK(has(o.vs, "output.position.xy = ((float2)(0.0));"));
         CHECK(has(o.vs, "output.position.z *= 0.5;"));
         CHECK_FALSE(has(o.vs, "output.output"));
     }
@@ -347,8 +349,8 @@ TEST_SUITE("hlsl")
         Out o = hlsl(
             shader("void main() { position = vec4(1.0); }", "void main() { color = vec4(0.5); }"));
         REQUIRE(o.ok);
-        CHECK(has(o.vs, "output.position = float4(1.0);"));
-        CHECK(has(o.fs, "output.color = float4(0.5);"));
+        CHECK(has(o.vs, "output.position = ((float4)(1.0));"));
+        CHECK(has(o.fs, "output.color = ((float4)(0.5));"));
     }
 
     TEST_CASE("helper functions and structs are passed through")
@@ -395,11 +397,12 @@ TEST_SUITE("hlsl")
 
     TEST_CASE("the body of main keeps its nested blocks and stays balanced")
     {
-        Out o = hlsl(shader_vs("in vec3 aPos;\n"
+        Out o = hlsl(shader("in vec3 aPos;\n"
                                "void main()\n{\n"
                                "    for (int i = 0; i < 3; ++i)\n    {\n"
                                "        if (aPos.x > 0.0) { position = vec4(aPos, 1.0); }\n"
-                               "    }\n}"));
+                               "    }\n}",
+                            FS_MAIN));
         REQUIRE(o.ok);
         CHECK(has(o.vs, "for (int i = 0; i < 3; ++i)"));
         CHECK(has(o.vs, "output.position = float4(input.aPos, 1.0);"));
@@ -438,11 +441,11 @@ TEST_SUITE("hlsl")
         CHECK(has(o.fs, "float3 pos;"));
         CHECK(has(o.fs, "int2 id;"));
         CHECK(has(o.fs, "float len2(float2 v)"));
-        CHECK(has(o.fs, "float2 a = float2(1.0);"));
-        CHECK(has(o.fs, "int3 b = int3(1);"));
-        CHECK(has(o.fs, "uint2 c = uint2(2u);"));
-        CHECK(has(o.fs, "bool3 d = bool3(true);"));
-        CHECK(has(o.fs, "float3x3 m = float3x3(1.0);"));
+        CHECK(has(o.fs, "float2 a = ((float2)(1.0));"));
+        CHECK(has(o.fs, "int3 b = ((int3)(1));"));
+        CHECK(has(o.fs, "uint2 c = ((uint2)(2u));"));
+        CHECK(has(o.fs, "bool3 d = ((bool3)(true));"));
+        CHECK(has(o.fs, "float3x3 m = reas_m3(1.0);"));
         CHECK(has(o.fs, "float4(a, 0.0, 1.0)"));
 
         for (const char *glsl :
@@ -469,7 +472,7 @@ TEST_SUITE("hlsl")
                             "2.0);\n    float c = fmod(1.0, 2.0);\n    float d = mix2(1.0);\n}"));
         REQUIRE(o.ok);
         CHECK(has(o.fs, "model(1.0)"));
-        CHECK(has(o.fs, "b = fmod(5.0, 2.0)"));
+        CHECK(has(o.fs, "b = reas_mod(5.0, 2.0)"));
         CHECK(has(o.fs, "c = fmod(1.0, 2.0)"));
         CHECK_FALSE(has(o.fs, "ffmod"));
         CHECK(has(o.fs, "mix2(1.0)"));
@@ -541,16 +544,16 @@ TEST_SUITE("hlsl")
             "in vec3 aPos;\nuniform mat4 uMVP;\nvoid main() { position = uMVP * vec4(aPos, 1.0); }",
             FS_MAIN));
         REQUIRE(o.ok);
-        CHECK(has(o.vs, "output.position = mul(uMVP, float4(input.aPos, 1.0));"));
+        CHECK(has(o.vs, "output.position = mul(float4(input.aPos, 1.0), uMVP);"));
     }
 
-    TEST_CASE("vector * matrix keeps the operand order")
+    TEST_CASE("vector * matrix swaps the operands too")
     {
         Out o = hlsl(shader(
             "in vec3 aPos;\nuniform mat4 uM;\nvoid main() { position = vec4(aPos, 1.0) * uM; }",
             FS_MAIN));
         REQUIRE(o.ok);
-        CHECK(has(o.vs, "output.position = mul(float4(input.aPos, 1.0), uM);"));
+        CHECK(has(o.vs, "output.position = mul(uM, float4(input.aPos, 1.0));"));
     }
 
     TEST_CASE("a chain of matrices nests mul() calls in evaluation order")
@@ -559,7 +562,7 @@ TEST_SUITE("hlsl")
                             "void main() { position = uA * uB * uC * vec4(aPos, 1.0); }",
                             FS_MAIN));
         REQUIRE(o.ok);
-        CHECK(has(o.vs, "output.position = mul(mul(mul(uA, uB), uC), float4(input.aPos, 1.0));"));
+        CHECK(has(o.vs, "output.position = mul(float4(input.aPos, 1.0), mul(uC, mul(uB, uA)));"));
     }
 
     TEST_CASE("matrix * matrix is mul() too, never a component-wise product")
@@ -568,7 +571,7 @@ TEST_SUITE("hlsl")
                             "uA * uB; position = vec4(0.0); }",
                             FS_MAIN));
         REQUIRE(o.ok);
-        CHECK(has(o.vs, "output.vM = mul(uA, uB);"));
+        CHECK(has(o.vs, "output.vM = mul(uB, uA);"));
     }
 
     TEST_CASE("fields of a uniform block are matrices as well, and the instance prefix goes away")
@@ -578,7 +581,7 @@ TEST_SUITE("hlsl")
                    "void main() { position = cam.proj * cam.view * vec4(aPos, 1.0); }",
                    FS_MAIN));
         REQUIRE(o.ok);
-        CHECK(has(o.vs, "output.position = mul(mul(proj, view), float4(input.aPos, 1.0));"));
+        CHECK(has(o.vs, "output.position = mul(float4(input.aPos, 1.0), mul(view, proj));"));
         CHECK_FALSE(has(o.vs, "cam."));
     }
 
@@ -590,8 +593,8 @@ TEST_SUITE("hlsl")
                    "void main()\n{\n    mat4 local = mat4(1.0);\n    position = local * uV;\n}",
                    FS_MAIN));
         REQUIRE(o.ok);
-        CHECK(has(o.vs, "return mul(m, v);"));
-        CHECK(has(o.vs, "output.position = mul(local, uV);"));
+        CHECK(has(o.vs, "return mul(v, m);"));
+        CHECK(has(o.vs, "output.position = mul(uV, local);"));
     }
 
     TEST_CASE("a matrix constructor on either side counts as a matrix")
@@ -599,7 +602,7 @@ TEST_SUITE("hlsl")
         Out o =
             hlsl(shader("uniform vec4 uV;\nvoid main() { position = mat4(2.0) * uV; }", FS_MAIN));
         REQUIRE(o.ok);
-        CHECK(has(o.vs, "mul(float4x4(2.0), uV)"));
+        CHECK(has(o.vs, "mul(uV, reas_m4(2.0))"));
     }
 
     TEST_CASE("products that involve no matrix stay plain multiplications")
@@ -620,7 +623,7 @@ TEST_SUITE("hlsl")
                             "void main() { position = uM * vec4(aPos * uK, 1.0); }",
                             FS_MAIN));
         REQUIRE(o.ok);
-        CHECK(has(o.vs, "mul(uM, float4(input.aPos * uK, 1.0))"));
+        CHECK(has(o.vs, "mul(float4(input.aPos * uK, 1.0), uM)"));
     }
 
     TEST_CASE("no stray helper markers are left behind")
@@ -734,7 +737,7 @@ TEST_SUITE("hlsl")
         Out o = hlsl(shader(VS_MAIN, "out vec4 fragColor;\nvoid main() { color = vec4(1.0); }"));
         REQUIRE(o.ok);
         CHECK(has(o.fs, "float4 fragColor : SV_Target;"));
-        CHECK(has(o.fs, "output.fragColor = float4(1.0);"));
+        CHECK(has(o.fs, "output.fragColor = ((float4)(1.0));"));
         CHECK_FALSE(has(o.fs, "output.color"));
     }
 
@@ -743,7 +746,7 @@ TEST_SUITE("hlsl")
         Out o =
             hlsl(shader(VS_MAIN, "out vec4 fragColor;\nvoid main() { fragColor = vec4(1.0); }"));
         REQUIRE(o.ok);
-        CHECK(has(o.fs, "output.fragColor = float4(1.0);"));
+        CHECK(has(o.fs, "output.fragColor = ((float4)(1.0));"));
         CHECK_FALSE(has(o.fs, "output.output"));
     }
 
@@ -757,9 +760,9 @@ TEST_SUITE("hlsl")
         CHECK(has(o.fs, "float4 albedo : SV_Target;"));
         CHECK(has(o.fs, "float4 normal : SV_Target1;"));
         CHECK(has(o.fs, "float4 material : SV_Target2;"));
-        CHECK(has(o.fs, "output.albedo = float4(1.0);"));
-        CHECK(has(o.fs, "output.normal = float4(0.5);"));
-        CHECK(has(o.fs, "output.material = float4(0.0);"));
+        CHECK(has(o.fs, "output.albedo = ((float4)(1.0));"));
+        CHECK(has(o.fs, "output.normal = ((float4)(0.5));"));
+        CHECK(has(o.fs, "output.material = ((float4)(0.0));"));
     }
 
     TEST_CASE("a depth member exists only when gl_FragDepth is written")

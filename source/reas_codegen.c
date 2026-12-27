@@ -307,6 +307,33 @@ static void var_array_push(var_array_t *a, const reas_var_t *v)
     a->items[a->count++] = *v;
 }
 
+// alignment and size of a non-array value inside a std430 block
+static void std430_layout(const char *t, size_t *align, size_t *size)
+{
+    size_t scalar = 4;
+    if (t[0] == 'd')
+    {
+        scalar = 8;
+        t++;
+    }
+    const char *vec = strstr(t, "vec");
+    if (strncmp(t, "mat", 3) == 0 && t[3])
+    {
+        int cols = t[3] - '0';
+        int rows = t[4] == 'x' ? t[5] - '0' : cols;
+        *align = scalar * (rows == 2 ? 2 : 4);
+        *size = *align * (size_t)cols;
+    }
+    else if (vec)
+    {
+        int n = vec[3] - '0';
+        *align = scalar * (n == 2 ? 2 : 4);
+        *size = scalar * (size_t)n;
+    }
+    else
+        *align = *size = scalar;
+}
+
 static var_array_t collect_push_constant_scalars(const reas_shader_ast_t *ast,
                                                  var_array_t *out_overflow)
 {
@@ -323,10 +350,12 @@ static var_array_t collect_push_constant_scalars(const reas_shader_ast_t *ast,
             !reas_is_sampler_type((v).type) && (!(v).array_size || !(v).array_size[0]) &&          \
             (v).explicit_set < 0 && set_str_add(&seen, (v).name))                                  \
         {                                                                                          \
-            size_t sz = reas_glsl_scalar_pc_size((v).type);                                        \
-            if (running_size + sz <= VULKAN_PUSH_CONSTANT_BUDGET_BYTES)                            \
+            size_t align = 4, sz = 4;                                                              \
+            std430_layout((v).type, &align, &sz);                                                  \
+            size_t offset = (running_size + align - 1) / align * align;                            \
+            if (offset + sz <= VULKAN_PUSH_CONSTANT_BUDGET_BYTES)                                  \
             {                                                                                      \
-                running_size += sz;                                                                \
+                running_size = offset + sz;                                                        \
                 var_array_push(&result, &(v));                                                     \
             }                                                                                      \
             else if (out_overflow)                                                                 \
@@ -715,6 +744,45 @@ static int sampler_array_length(const reas_stage_ast_t *st, const char *name, in
     return fallback;
 }
 
+static void hlsl_replace_var_ref(reas_sb_t *sb, const char *from, const char *to);
+
+// is `name` ever written: `name =`, `name.xy +=`, `name[1] = ...`
+static bool alias_is_written(const char *code, const char *name)
+{
+    size_t n = strlen(name);
+    for (const char *p = code; (p = strstr(p, name)) != NULL; p += n)
+    {
+        if ((p != code && (reas_is_ident_char(p[-1]) || p[-1] == '.')) || reas_is_ident_char(p[n]))
+            continue;
+        const char *q = p + n;
+        for (;;)
+        {
+            while (isspace((unsigned char)*q))
+                q++;
+            if (*q == '.')
+            {
+                q++;
+                while (reas_is_ident_char(*q))
+                    q++;
+            }
+            else if (*q == '[' && strchr(q, ']'))
+                q = strchr(q, ']') + 1;
+            else
+                break;
+        }
+        if ((q[0] == '=' && q[1] != '=') || (q[0] && strchr("+-*/", q[0]) && q[1] == '='))
+            return true;
+    }
+    return false;
+}
+
+static void rewrite_alias(reas_sb_t *sb, const char *alias, const char *target)
+{
+    if (sb->data && strcmp(alias, target) != 0 && !reas_declares_local(sb->data, alias) &&
+        alias_is_written(sb->data, alias))
+        hlsl_replace_var_ref(sb, alias, target);
+}
+
 static char *rewrite_gl33_sampler_array_calls(const char *body,
                                               const reas_stage_ast_t *st,
                                               reas_sb_t *helpers_out)
@@ -815,20 +883,68 @@ static char *rewrite_gl33_sampler_array_calls(const char *body,
     for (size_t s = 0; s < used_samplers.count; ++s)
     {
         const char *name = used_samplers.items[s];
-        reas_sb_append(helpers_out, "vec4 sample_");
-        reas_sb_append(helpers_out, name);
-        reas_sb_append(helpers_out, "(int slot, vec2 uv) {\n    switch (slot) {\n");
-        int slots = sampler_array_length(st, name, 16);
-        for (int i = 0; i < slots; ++i)
+        const char *type = "sampler2D";
+        for (size_t i = 0; i < st->var_count; ++i)
+            if (strcmp(st->vars[i].name, name) == 0)
+                type = st->vars[i].type;
+
+        const char *kind = type[0] == 'u' || type[0] == 'i' ? type + 1 : type;
+        const char *ret = type[0] == 'u' ? "uvec4" : type[0] == 'i' ? "ivec4" : "vec4";
+        const char *coord = "vec2";
+        if (strcmp(kind, "sampler2DShadow") == 0)
+            ret = "float", coord = "vec3";
+        else if (strcmp(kind, "samplerCubeArray") == 0)
+            coord = "vec4";
+        else if (strcmp(kind, "sampler2D") != 0)
+            coord = "vec3";
+
+        // does any call pass a bias? (a top-level comma after the coordinate)
+        bool bias = false;
+        char call[160];
+        snprintf(call, sizeof(call), "sample_%s(", name);
+        for (const char *c = res.data; c && (c = strstr(c, call)) != NULL; ++c)
         {
-            char line[128];
+            int depth = 0, commas = 0;
+            for (const char *q = c + strlen(call) - 1; *q; ++q)
+            {
+                if (*q == '(' || *q == '[')
+                    depth++;
+                else if ((*q == ')' || *q == ']') && --depth == 0)
+                    break;
+                else if (*q == ',' && depth == 1)
+                    commas++;
+            }
+            bias = bias || commas > 1;
+        }
+
+        int slots = sampler_array_length(st, name, 16);
+        for (int variant = 0; variant < (bias ? 2 : 1); ++variant)
+        {
+            const char *extra = variant ? ", bias" : "";
+            char line[256];
+            snprintf(line,
+                     sizeof(line),
+                     "%s sample_%s(int slot, %s uv%s) {\n    switch (slot) {\n",
+                     ret,
+                     name,
+                     coord,
+                     variant ? ", float bias" : "");
+            reas_sb_append(helpers_out, line);
+            for (int i = 0; i < slots; ++i)
+            {
+                snprintf(line,
+                         sizeof(line),
+                         "        case %d: return texture(%s[%d], uv%s);\n",
+                         i,
+                         name,
+                         i,
+                         extra);
+                reas_sb_append(helpers_out, line);
+            }
             snprintf(
-                line, sizeof(line), "        case %d: return texture(%s[%d], uv);\n", i, name, i);
+                line, sizeof(line), "    }\n    return texture(%s[0], uv%s);\n}\n\n", name, extra);
             reas_sb_append(helpers_out, line);
         }
-        reas_sb_append(helpers_out, "    }\n    return texture(");
-        reas_sb_append(helpers_out, name);
-        reas_sb_append(helpers_out, "[0], uv);\n}\n\n");
     }
     set_str_free(&used_samplers);
 
@@ -848,14 +964,14 @@ static char *rewrite_body_glsl(const char *body,
 
     if (is_vertex)
     {
-        reas_replace_assignment_alias(&sb, "position", "gl_Position");
+        rewrite_alias(&sb, "position", "gl_Position");
         reas_replace_word(&sb, "SE_VERTEX_ID", vulkan_semantics ? "gl_VertexIndex" : "gl_VertexID");
         reas_replace_word(
             &sb, "SE_INSTANCE_ID", vulkan_semantics ? "gl_InstanceIndex" : "gl_InstanceID");
     }
     else
     {
-        reas_replace_assignment_alias(&sb, "color", color_out_name ? color_out_name : "outColor");
+        rewrite_alias(&sb, "color", color_out_name ? color_out_name : "outColor");
     }
 
     return reas_sb_detach(&sb);
@@ -1214,17 +1330,21 @@ reas_stage_t reas_gen_opengl33_fragment(const reas_shader_ast_t *ast)
     }
     reas_sb_append(&o, "\n");
 
+    reas_sb_t code;
+    reas_sb_init(&code);
     if (f->raw_code && f->raw_code[0])
     {
-        reas_sb_append(&o, f->raw_code);
-        reas_sb_append(&o, "\n");
+        reas_sb_append(&code, f->raw_code);
+        reas_sb_append(&code, "\n");
     }
+    char *body = rewrite_body_glsl(f->body, color_out, false, false);
+    reas_sb_append(&code, body);
+    free(body);
 
     reas_sb_t helpers;
     reas_sb_init(&helpers);
-    char *body = rewrite_body_glsl(f->body, color_out, false, false);
-    char *rewritten_body = rewrite_gl33_sampler_array_calls(body, f, &helpers);
-    free(body);
+    char *rewritten_body = rewrite_gl33_sampler_array_calls(code.data, f, &helpers);
+    reas_sb_free(&code);
 
     if (helpers.data)
         reas_sb_append(&o, helpers.data);
@@ -1739,6 +1859,7 @@ typedef struct
 {
     const reas_stage_ast_t *stage;
     set_str_t matrices; // names known to hold a matrix: variables, block fields, locals, parameters
+    set_str_t arrays;   // those of them that are arrays: only `name[i]` is a matrix
 } hlsl_ctx_t;
 
 static bool is_ident_start_char(char c)
@@ -1953,12 +2074,11 @@ static void hlsl_collect_matrices(hlsl_ctx_t *ctx, const char *s)
                 size_t m = e;
                 while (isspace((unsigned char)s[m]))
                     m++;
-                if (s[m] != '(')
-                {
-                    char *name = reas_strndup(s + k, e - k);
-                    set_str_add(&ctx->matrices, name);
-                    free(name);
-                }
+                char *name = reas_strndup(s + k, e - k);
+                set_str_add(&ctx->matrices, name); // also functions returning a matrix
+                if (s[m] == '[')
+                    set_str_add(&ctx->arrays, name);
+                free(name);
             }
         }
         i = j;
@@ -1969,17 +2089,27 @@ static void hlsl_ctx_init(hlsl_ctx_t *ctx, const reas_stage_ast_t *st)
 {
     ctx->stage = st;
     set_str_init(&ctx->matrices);
+    set_str_init(&ctx->arrays);
     for (size_t i = 0; i < st->var_count; ++i)
     {
-        if (is_glsl_matrix_type_name(st->vars[i].type))
-            set_str_add(&ctx->matrices, st->vars[i].name);
+        if (!is_glsl_matrix_type_name(st->vars[i].type))
+            continue;
+        set_str_add(&ctx->matrices, st->vars[i].name);
+        if (st->vars[i].array_size)
+            set_str_add(&ctx->arrays, st->vars[i].name);
     }
     for (size_t b = 0; b < st->ubo_count; ++b)
     {
         for (size_t f = 0; f < st->ubos[b].field_count; ++f)
         {
-            if (is_glsl_matrix_type_name(st->ubos[b].fields[f].type))
-                set_str_add(&ctx->matrices, st->ubos[b].fields[f].name);
+            if (!is_glsl_matrix_type_name(st->ubos[b].fields[f].type))
+                continue;
+            const char *field = st->ubos[b].fields[f].name;
+            char *name = reas_strndup(field, strcspn(field, "[ "));
+            set_str_add(&ctx->matrices, name);
+            if (strchr(field, '['))
+                set_str_add(&ctx->arrays, name);
+            free(name);
         }
     }
     hlsl_collect_matrices(ctx, st->body);
@@ -1989,6 +2119,7 @@ static void hlsl_ctx_init(hlsl_ctx_t *ctx, const reas_stage_ast_t *st)
 static void hlsl_ctx_free(hlsl_ctx_t *ctx)
 {
     set_str_free(&ctx->matrices);
+    set_str_free(&ctx->arrays);
 }
 
 typedef struct
@@ -2034,8 +2165,32 @@ static bool term_ident_is_matrix(const hlsl_ctx_t *ctx, const char *s, long a, l
     memcpy(name, s + a, n);
     name[n] = '\0';
     if (is_call)
-        return strcmp(name, "__REAS_MM") == 0 || is_hlsl_matrix_ctor(name, n);
-    return set_str_has(&ctx->matrices, name);
+        return strcmp(name, "__REAS_MM") == 0 || is_hlsl_matrix_ctor(name, n) ||
+               strcmp(name, "transpose") == 0 || strcmp(name, "inverse") == 0 ||
+               (reas_starts_with(name, "reas_m") && n == 7) || set_str_has(&ctx->matrices, name);
+    if (!set_str_has(&ctx->matrices, name))
+        return false;
+    int indices = 0;
+    for (long i = b; s[i] == '['; ++indices)
+    {
+        int depth = 0;
+        do
+            depth += (s[i] == '[') - (s[i] == ']');
+        while (s[++i] && depth > 0);
+    }
+    return indices == (set_str_has(&ctx->arrays, name) ? 1 : 0);
+}
+
+static hlsl_term_t hlsl_term_right(const char *s, long i, const hlsl_ctx_t *ctx);
+
+// `(view * model)` once rewritten, or `(m)`
+static bool group_is_matrix(const hlsl_ctx_t *ctx, const char *s, long open, long close)
+{
+    hlsl_term_t t = hlsl_term_right(s, open + 1, ctx);
+    long e = t.end;
+    while (t.valid && isspace((unsigned char)s[e]))
+        e++;
+    return t.valid && e == close && t.is_matrix;
 }
 
 static hlsl_term_t hlsl_term_right(const char *s, long i, const hlsl_ctx_t *ctx)
@@ -2047,12 +2202,14 @@ static hlsl_term_t hlsl_term_right(const char *s, long i, const hlsl_ctx_t *ctx)
 
     long last_a = -1, last_b = -1;
     bool last_call = false;
+    bool group = false;
 
     if (s[i] == '(')
     {
         long j = match_forward(s, i, '(', ')');
         if (j < 0)
             return t;
+        group = group_is_matrix(ctx, s, i, j);
         i = j + 1;
     }
     else if (is_ident_start_char(s[i]))
@@ -2100,6 +2257,7 @@ static hlsl_term_t hlsl_term_right(const char *s, long i, const hlsl_ctx_t *ctx)
             last_a = a;
             last_b = i;
             last_call = false;
+            group = false;
         }
         else
             break;
@@ -2107,7 +2265,7 @@ static hlsl_term_t hlsl_term_right(const char *s, long i, const hlsl_ctx_t *ctx)
 
     t.end = i;
     t.valid = true;
-    t.is_matrix = last_a >= 0 && term_ident_is_matrix(ctx, s, last_a, last_b, last_call);
+    t.is_matrix = group || (last_a >= 0 && term_ident_is_matrix(ctx, s, last_a, last_b, last_call));
     return t;
 }
 
@@ -2137,8 +2295,8 @@ static hlsl_term_t hlsl_term_left(const char *s, long i, const hlsl_ctx_t *ctx)
                 call = true;
             else
             {
-                // a parenthesised group: its type is unknown, never a matrix
                 t.start = j;
+                t.is_matrix = first && group_is_matrix(ctx, s, j, t.end - 1);
                 if (first)
                     last_a = -1;
                 first = false;
@@ -2185,8 +2343,39 @@ static hlsl_term_t hlsl_term_left(const char *s, long i, const hlsl_ctx_t *ctx)
     return t;
 }
 
+// `v *= m` -> `v = v * (m)`, so the product rewrite below sees it
+static void hlsl_expand_compound_mul(reas_sb_t *sb, const hlsl_ctx_t *ctx)
+{
+    for (long i = 1; sb->data && sb->data[0] && sb->data[i]; ++i)
+    {
+        const char *s = sb->data;
+        if (s[i] != '*' || s[i + 1] != '=' || s[i - 1] == '/')
+            continue;
+        hlsl_term_t l = hlsl_term_left(s, i - 1, ctx);
+        hlsl_term_t r = hlsl_term_right(s, i + 2, ctx);
+        if (!l.valid || !r.valid || !(l.is_matrix || r.is_matrix))
+            continue;
+        long end = i + 2;
+        for (int depth = 0; s[end] && !(depth == 0 && strchr(";,)", s[end])); ++end)
+            depth += (s[end] == '(') - (s[end] == ')');
+
+        reas_sb_t res;
+        reas_sb_init(&res);
+        reas_sb_append_len(&res, s, (size_t)i);
+        reas_sb_append(&res, "= ");
+        reas_sb_append_len(&res, s + l.start, (size_t)(l.end - l.start));
+        reas_sb_append(&res, " * (");
+        reas_sb_append_len(&res, s + r.start, (size_t)(end - r.start));
+        reas_sb_append_c(&res, ')');
+        reas_sb_append(&res, s + end);
+        reas_sb_free(sb);
+        *sb = res;
+    }
+}
+
 static void hlsl_rewrite_matrix_mul(reas_sb_t *sb, const hlsl_ctx_t *ctx)
 {
+    hlsl_expand_compound_mul(sb, ctx);
     for (int guard = 0; guard < 100000 && sb->data; ++guard)
     {
         const char *s = sb->data;
@@ -2214,9 +2403,10 @@ static void hlsl_rewrite_matrix_mul(reas_sb_t *sb, const hlsl_ctx_t *ctx)
             reas_sb_init_cap(&res, len + 32);
             reas_sb_append_len(&res, s, (size_t)l.start);
             reas_sb_append(&res, (l.is_matrix && r.is_matrix) ? "__REAS_MM(" : "__REAS_MV(");
-            reas_sb_append_len(&res, s + l.start, (size_t)(l.end - l.start));
-            reas_sb_append(&res, ", ");
+            // operands swap because HLSL code holds transposed matrices
             reas_sb_append_len(&res, s + r.start, (size_t)(r.end - r.start));
+            reas_sb_append(&res, ", ");
+            reas_sb_append_len(&res, s + l.start, (size_t)(l.end - l.start));
             reas_sb_append_c(&res, ')');
             reas_sb_append(&res, s + r.end);
             reas_sb_free(sb);
@@ -2231,6 +2421,245 @@ static void hlsl_rewrite_matrix_mul(reas_sb_t *sb, const hlsl_ctx_t *ctx)
     reas_replace_all(sb, "__REAS_MV(", "mul(");
 }
 
+// length of `floatN`, `intN`, `uintN`, `boolN`, `doubleN`, `floatRxC`, `float`, `int` at `p`
+static size_t hlsl_type_len(const char *p, bool *is_vec, bool *is_mat)
+{
+    static const char *const bases[] = {"float", "uint", "int", "bool", "double"};
+    for (size_t i = 0; i < sizeof(bases) / sizeof(bases[0]); ++i)
+    {
+        size_t n = strlen(bases[i]);
+        if (strncmp(p, bases[i], n) != 0)
+            continue;
+        *is_vec = p[n] >= '2' && p[n] <= '4';
+        *is_mat = *is_vec && p[n + 1] == 'x' && p[n + 2] >= '2' && p[n + 2] <= '4';
+        size_t len = n + (*is_mat ? 3 : *is_vec ? 1 : 0);
+        *is_vec = *is_vec && !*is_mat;
+        return reas_is_ident_char(p[len]) ? 0 : len;
+    }
+    return 0;
+}
+
+static int split_args(const char *s, long open, long close, long *commas, int max)
+{
+    int count = 0, depth = 0;
+    for (long i = open + 1; i < close; ++i)
+    {
+        if (s[i] == '(' || s[i] == '[' || s[i] == '{')
+            depth++;
+        else if (s[i] == ')' || s[i] == ']' || s[i] == '}')
+            depth--;
+        else if (s[i] == ',' && depth == 0)
+        {
+            if (count < max)
+                commas[count] = i;
+            count++;
+        }
+    }
+    return count;
+}
+
+static void splice(reas_sb_t *sb, long from, long to, const char *text)
+{
+    reas_sb_t res;
+    reas_sb_init(&res);
+    reas_sb_append_len(&res, sb->data, (size_t)from);
+    reas_sb_append(&res, text);
+    reas_sb_append(&res, sb->data + to);
+    reas_sb_free(sb);
+    *sb = res;
+}
+
+// `float3(x)` needs a cast, `float3x3(x)` a helper, `float[2](a, b)` braces
+static void hlsl_rewrite_constructors(reas_sb_t *sb)
+{
+    // from the end, so inner constructors are handled before the outer ones
+    for (long i = sb->data ? (long)strlen(sb->data) - 1 : -1; i >= 0; --i)
+    {
+        const char *s = sb->data;
+        bool is_vec = false, is_mat = false;
+        if (i > 0 && (reas_is_ident_char(s[i - 1]) || s[i - 1] == '.'))
+            continue;
+        size_t len = hlsl_type_len(s + i, &is_vec, &is_mat);
+        if (!len)
+            continue;
+        long open = i + (long)len;
+        bool array = false;
+        while (isspace((unsigned char)s[open]))
+            open++;
+        if (s[open] == '[')
+        {
+            long rb = match_forward(s, open, '[', ']');
+            if (rb < 0)
+                continue;
+            open = rb + 1;
+            array = true;
+        }
+        if (s[open] != '(')
+            continue;
+        long close = match_forward(s, open, '(', ')');
+        if (close < 0)
+            continue;
+
+        long commas[1];
+        bool single = split_args(s, open, close, commas, 1) == 0;
+        reas_sb_t r;
+        reas_sb_init(&r);
+        if (array)
+        {
+            reas_sb_append(&r, "{");
+            reas_sb_append_len(&r, s + open + 1, (size_t)(close - open - 1));
+            reas_sb_append(&r, "}");
+        }
+        else if (single && is_vec)
+        {
+            reas_sb_append(&r, "((");
+            reas_sb_append_len(&r, s + i, len);
+            reas_sb_append(&r, ")(");
+            reas_sb_append_len(&r, s + open + 1, (size_t)(close - open - 1));
+            reas_sb_append(&r, "))");
+        }
+        else if (single && is_mat && s[i + 5] == s[i + 7])
+        {
+            reas_sb_append(&r, "reas_m");
+            reas_sb_append_c(&r, s[i + 5]);
+            reas_sb_append_len(&r, s + open, (size_t)(close - open + 1));
+        }
+        if (r.data)
+            splice(sb, i, close + 1, r.data);
+        reas_sb_free(&r);
+    }
+}
+
+static const char *stage_var_type(const reas_stage_ast_t *st, const char *name, size_t n)
+{
+    for (size_t i = 0; i < st->var_count; ++i)
+        if (strlen(st->vars[i].name) == n && strncmp(st->vars[i].name, name, n) == 0)
+            return st->vars[i].type;
+    return "";
+}
+
+// calls that hlsl_rewrite_texture_calls does not cover: shadow, bias, grad, fetch, size, atan
+static void hlsl_rewrite_calls(reas_sb_t *sb, const reas_stage_ast_t *st)
+{
+    static const char *const fns[] = {
+        "texture", "textureLod", "textureGrad", "texelFetch", "textureSize", "atan"};
+    for (long i = sb->data ? (long)strlen(sb->data) - 1 : -1; i >= 0; --i)
+    {
+        const char *s = sb->data;
+        if (i > 0 && (reas_is_ident_char(s[i - 1]) || s[i - 1] == '.'))
+            continue;
+        int fn = -1;
+        for (int k = 0; k < 6; ++k)
+        {
+            size_t n = strlen(fns[k]);
+            if (strncmp(s + i, fns[k], n) == 0 && s[i + (long)n] == '(')
+                fn = k;
+        }
+        if (fn < 0)
+            continue;
+        long open = i + (long)strlen(fns[fn]);
+        long close = match_forward(s, open, '(', ')');
+        if (close < 0)
+            continue;
+        long commas[3];
+        int nc = split_args(s, open, close, commas, 3);
+
+        if (fn == 5)
+        {
+            if (nc == 1)
+                splice(sb, i + 4, i + 4, "2");
+            continue;
+        }
+        if (nc < 1 || nc > 3)
+            continue;
+        char *arg[4] = {0};
+        long from = open + 1;
+        for (int k = 0; k <= nc; ++k)
+        {
+            long to = k < nc ? commas[k] : close;
+            arg[k] = reas_trim_dup(s + from, (size_t)(to - from));
+            from = to + 1;
+        }
+        size_t name_len = strcspn(arg[0], "[ ");
+        bool shadow = strcmp(stage_var_type(st, arg[0], name_len), "sampler2DShadow") == 0;
+        char *smp = reas_strndup(arg[0], name_len);
+
+        reas_sb_t r;
+        reas_sb_init(&r);
+#define PUT(x) reas_sb_append(&r, (x))
+        if (shadow && fn <= 1)
+        {
+            PUT(arg[0]), PUT(fn ? ".SampleCmpLevelZero(" : ".SampleCmp("), PUT(smp);
+            PUT("_Smp, ("), PUT(arg[1]), PUT(").xy, ("), PUT(arg[1]), PUT(").z)");
+        }
+        else if ((fn == 0 && nc == 2) || (fn == 2 && nc == 3))
+        {
+            PUT(arg[0]), PUT(fn ? ".SampleGrad(" : ".SampleBias("), PUT(smp);
+            PUT("_Smp, "), PUT(arg[1]), PUT(", "), PUT(arg[2]);
+            if (fn == 2)
+                PUT(", "), PUT(arg[3]);
+            PUT(")");
+        }
+        else if (fn == 3 && nc == 2)
+        {
+            PUT(arg[0]), PUT(".Load(reas_loadpos("), PUT(arg[1]), PUT(", "), PUT(arg[2]), PUT("))");
+        }
+        else if (fn == 4 && nc == 1)
+        {
+            PUT("reas_textureSize("), PUT(arg[0]), PUT(", "), PUT(arg[1]), PUT(")");
+        }
+#undef PUT
+        if (r.data)
+            splice(sb, i, close + 1, r.data);
+        reas_sb_free(&r);
+        free(smp);
+        for (int k = 0; k < 4; ++k)
+            free(arg[k]);
+    }
+}
+
+// GLSL globals are private constants/variables; without `static` HLSL turns them into uniforms
+static void hlsl_make_globals_static(reas_sb_t *sb)
+{
+    int depth = 0;
+    bool at_start = true;
+    for (long i = 0; sb->data && sb->data[i]; ++i)
+    {
+        const char *s = sb->data;
+        if (s[i] == '/' && s[i + 1] == '/')
+        {
+            while (s[i + 1] && s[i + 1] != '\n')
+                i++;
+            continue;
+        }
+        if (s[i] == '/' && s[i + 1] == '*')
+        {
+            const char *e = strstr(s + i + 2, "*/");
+            if (!e)
+                break;
+            i = (long)(e - s) + 1;
+            continue;
+        }
+        if (isspace((unsigned char)s[i]))
+            continue;
+        if (at_start && depth == 0 && reas_is_ident_char(s[i]))
+        {
+            bool v = false, m = false;
+            bool decl = strncmp(s + i, "const ", 6) == 0;
+            if (!decl && hlsl_type_len(s + i, &v, &m))
+                decl = s[i + strcspn(s + i, "(=;")] != '(';
+            if (decl)
+            {
+                splice(sb, i, i, "static ");
+                i += 7;
+                s = sb->data;
+            }
+        }
+        depth += (s[i] == '{') - (s[i] == '}');
+        at_start = s[i] == ';' || s[i] == '}';
+    }
+}
+
 static char *hlsl_convert_code(const char *text, const hlsl_ctx_t *ctx)
 {
     reas_sb_t sb;
@@ -2240,15 +2669,17 @@ static char *hlsl_convert_code(const char *text, const hlsl_ctx_t *ctx)
     for (size_t i = 0; i < ctx->stage->ubo_count; ++i)
         hlsl_strip_instance_prefix(&sb, ctx->stage->ubos[i].inst_name);
 
+    hlsl_rewrite_calls(&sb, ctx->stage);
     hlsl_rewrite_texture_calls(&sb, "texture", "Sample");
     hlsl_rewrite_texture_calls(&sb, "textureLod", "SampleLevel");
 
-    static const char *const k_intrinsics[][2] = {{"mix", "lerp"},
-                                                  {"fract", "frac"},
-                                                  {"mod", "fmod"},
-                                                  {"dFdx", "ddx"},
-                                                  {"dFdy", "ddy"},
-                                                  {"inversesqrt", "rsqrt"}};
+    static const char *const k_intrinsics[][2] = {
+        {"mix", "lerp"},
+        {"fract", "frac"},
+        {"mod", "reas_mod"}, // fmod differs for negative numbers
+        {"dFdx", "ddx"},
+        {"dFdy", "ddy"},
+        {"inversesqrt", "rsqrt"}};
     for (size_t i = 0; i < sizeof(k_intrinsics) / sizeof(k_intrinsics[0]); ++i)
         reas_replace_word(&sb, k_intrinsics[i][0], k_intrinsics[i][1]);
 
@@ -2259,6 +2690,11 @@ static char *hlsl_convert_code(const char *text, const hlsl_ctx_t *ctx)
     for (size_t i = 0; i < sizeof(k_types) / sizeof(k_types[0]); ++i)
         reas_replace_word(&sb, k_types[i], reas_glsl_type_to_hlsl(k_types[i]));
 
+    reas_replace_word(&sb, "highp", "");
+    reas_replace_word(&sb, "mediump", "");
+    reas_replace_word(&sb, "lowp", "");
+
+    hlsl_rewrite_constructors(&sb);
     hlsl_rewrite_matrix_mul(&sb, ctx);
     return reas_sb_detach(&sb);
 }
@@ -2355,6 +2791,60 @@ static int hlsl_array_registers(const reas_var_t *v)
     return 1;
 }
 
+// std140 and HLSL packing offsets of a block; false if a type is unknown
+static bool hlsl_block_offsets(const reas_ubo_block_t *ubo, size_t *std140, bool *differs)
+{
+    size_t a = 0, b = 0;
+    *differs = false;
+    for (size_t i = 0; i < ubo->field_count; ++i)
+    {
+        const char *t = ubo->fields[i].type;
+        const char *br = strchr(ubo->fields[i].name, '[');
+        long count = br ? strtol(br + 1, NULL, 10) : 0;
+        if (!reas_is_known_glsl_type(t) || reas_is_sampler_type(t) || t[0] == 'd' ||
+            (br && count < 1))
+            return false;
+
+        size_t align, size, hsize;
+        std430_layout(t, &align, &size);
+        hsize = size;
+        bool whole_register = false;
+        if (strncmp(t, "mat", 3) == 0)
+        {
+            int rows = t[4] == 'x' ? t[5] - '0' : t[3] - '0';
+            align = 16;
+            size = 16 * (size_t)(t[3] - '0');
+            hsize = size - 16 + 4 * (size_t)rows;
+            whole_register = true;
+        }
+        if (count)
+        {
+            size_t stride = (size + 15) / 16 * 16;
+            hsize = stride * (size_t)(count - 1) + hsize;
+            size = stride * (size_t)count;
+            align = 16;
+            whole_register = true;
+        }
+        a = (a + align - 1) / align * align;
+        if (whole_register || b % 16 + hsize > 16)
+            b = (b + 15) / 16 * 16;
+        if (std140)
+            std140[i] = a;
+        if (a != b)
+            *differs = true;
+        a += size;
+        b += hsize;
+    }
+    return true;
+}
+
+static void hlsl_append_member_type(reas_sb_t *o, const char *glsl_type)
+{
+    if (is_glsl_matrix_type_name(glsl_type))
+        reas_sb_append(o, "row_major "); // same bytes in memory as a std140 column-major matrix
+    reas_sb_append(o, reas_glsl_type_to_hlsl(glsl_type));
+}
+
 static void hlsl_emit_resources(reas_sb_t *o, const reas_stage_ast_t *st)
 {
     int tex_reg = 0, samp_reg = 0;
@@ -2371,7 +2861,9 @@ static void hlsl_emit_resources(reas_sb_t *o, const reas_stage_ast_t *st)
         reas_sb_append(o, " : register(t");
         reas_sb_append_int(o, tex_reg);
         tex_reg += hlsl_array_registers(var);
-        reas_sb_append(o, ");\nSamplerState ");
+        reas_sb_append(o,
+                       strcmp(var->type, "sampler2DShadow") == 0 ? ");\nSamplerComparisonState "
+                                                                 : ");\nSamplerState ");
         reas_sb_append(o, var->name);
         reas_sb_append(o, "_Smp : register(s");
         reas_sb_append_int(o, samp_reg++);
@@ -2387,14 +2879,28 @@ static void hlsl_emit_resources(reas_sb_t *o, const reas_stage_ast_t *st)
         reas_sb_append(o, " : register(b");
         reas_sb_append_int(o, cbuf_reg++);
         reas_sb_append(o, ") {\n");
+        size_t *offsets = (size_t *)calloc(ubo->field_count + 1, sizeof(size_t));
+        bool differs = false;
+        bool known = hlsl_block_offsets(ubo, offsets, &differs);
         for (size_t fld = 0; fld < ubo->field_count; ++fld)
         {
             reas_sb_append(o, "    ");
-            reas_sb_append(o, reas_glsl_type_to_hlsl(ubo->fields[fld].type));
+            hlsl_append_member_type(o, ubo->fields[fld].type);
             reas_sb_append_c(o, ' ');
             reas_sb_append(o, ubo->fields[fld].name);
+            if (known && differs) // keep the std140 layout the other targets use
+            {
+                char pack[64];
+                snprintf(pack,
+                         sizeof(pack),
+                         " : packoffset(c%zu.%c)",
+                         offsets[fld] / 16,
+                         "xyzw"[offsets[fld] % 16 / 4]);
+                reas_sb_append(o, pack);
+            }
             reas_sb_append(o, ";\n");
         }
+        free(offsets);
         reas_sb_append(o, "};\n\n");
     }
 
@@ -2420,7 +2926,7 @@ static void hlsl_emit_resources(reas_sb_t *o, const reas_stage_ast_t *st)
                 reas_is_sampler_type(var->type))
                 continue;
             reas_sb_append(o, "    ");
-            reas_sb_append(o, reas_glsl_type_to_hlsl(var->type));
+            hlsl_append_member_type(o, var->type);
             reas_sb_append_c(o, ' ');
             reas_sb_append(o, var->name);
             hlsl_append_array_suffix(o, var);
@@ -2468,6 +2974,217 @@ hlsl_append_converted_raw(reas_sb_t *o, const reas_stage_ast_t *st, const hlsl_c
     reas_sb_append(o, rc);
     reas_sb_append(o, "\n");
     free(rc);
+}
+
+static bool uses_word(const char *code, const char *word)
+{
+    size_t n = strlen(word);
+    for (const char *p = code; p && (p = strstr(p, word)) != NULL; p += n)
+        if ((p == code || (!reas_is_ident_char(p[-1]) && p[-1] != '.')) &&
+            !reas_is_ident_char(p[n]))
+            return true;
+    return false;
+}
+
+// functions GLSL has and HLSL lacks, added only when the shader calls them
+static void hlsl_insert_prelude(reas_sb_t *o)
+{
+    reas_sb_t p;
+    reas_sb_init(&p);
+    const char *code = o->data;
+    if (uses_word(code, "reas_mod"))
+        reas_sb_append(&p, "#define reas_mod(x, y) ((x) - (y) * floor((x) / (y)))\n");
+    if (uses_word(code, "reas_loadpos"))
+        reas_sb_append(&p,
+                       "int3 reas_loadpos(int2 p, int lod) { return int3(p, lod); }\n"
+                       "int4 reas_loadpos(int3 p, int lod) { return int4(p, lod); }\n");
+    if (uses_word(code, "reas_textureSize"))
+        reas_sb_append(&p,
+                       "int2 reas_textureSize(Texture2D t, int l) { uint w, h, n; "
+                       "t.GetDimensions(l, w, h, n); return int2(w, h); }\n"
+                       "int2 reas_textureSize(TextureCube t, int l) { uint w, h, n; "
+                       "t.GetDimensions(l, w, h, n); return int2(w, h); }\n"
+                       "int3 reas_textureSize(Texture2DArray t, int l) { uint w, h, e, n; "
+                       "t.GetDimensions(l, w, h, e, n); return int3(w, h, e); }\n"
+                       "int3 reas_textureSize(Texture3D t, int l) { uint w, h, d, n; "
+                       "t.GetDimensions(l, w, h, d, n); return int3(w, h, d); }\n");
+    for (int n = 2; n <= 4; ++n)
+    {
+        char name[16], line[320];
+        snprintf(name, sizeof(name), "reas_m%d", n);
+        if (!uses_word(code, name))
+            continue;
+        snprintf(line,
+                 sizeof(line),
+                 "float%dx%d %s(float s) { float%dx%d r = (float%dx%d)0; "
+                 "for (int i = 0; i < %d; ++i) r[i][i] = s; return r; }\n",
+                 n,
+                 n,
+                 name,
+                 n,
+                 n,
+                 n,
+                 n,
+                 n);
+        reas_sb_append(&p, line);
+        for (int m = 2; m <= 4; ++m)
+        {
+            if (m >= n)
+                snprintf(line,
+                         sizeof(line),
+                         "float%dx%d %s(float%dx%d m) { return (float%dx%d)m; }\n",
+                         n,
+                         n,
+                         name,
+                         m,
+                         m,
+                         n,
+                         n);
+            else
+                snprintf(line,
+                         sizeof(line),
+                         "float%dx%d %s(float%dx%d m) { float%dx%d r = %s(1.0); "
+                         "for (int i = 0; i < %d; ++i) for (int j = 0; j < %d; ++j) "
+                         "r[i][j] = m[i][j]; return r; }\n",
+                         n,
+                         n,
+                         name,
+                         m,
+                         m,
+                         n,
+                         n,
+                         name,
+                         m,
+                         m);
+            reas_sb_append(&p, line);
+        }
+        if (n == 2)
+            reas_sb_append(&p, "float2x2 reas_m2(float4 v) { return float2x2(v); }\n");
+    }
+    // a shader that defines its own inverse() keeps it
+    if (uses_word(code, "inverse") && !strstr(code, "x2 inverse(") &&
+        !strstr(code, "x3 inverse(") && !strstr(code, "x4 inverse("))
+        reas_sb_append(
+            &p,
+            "float2x2 inverse(float2x2 m) { return float2x2(m[1][1], -m[0][1], -m[1][0], m[0][0]) "
+            "/ determinant(m); }\n"
+            "float3x3 inverse(float3x3 m) { float3x3 c = float3x3(cross(m[1], m[2]), "
+            "cross(m[2], m[0]), cross(m[0], m[1])); return transpose(c) / dot(m[0], c[0]); }\n"
+            "float4x4 inverse(float4x4 m) {\n"
+            "    float4x4 c;\n"
+            "    for (int i = 0; i < 4; ++i) for (int j = 0; j < 4; ++j) {\n"
+            "        int3 r = int3(i < 1 ? 1 : 0, i < 2 ? 2 : 1, i < 3 ? 3 : 2);\n"
+            "        int3 k = int3(j < 1 ? 1 : 0, j < 2 ? 2 : 1, j < 3 ? 3 : 2);\n"
+            "        float3x3 s = float3x3(m[r.x][k.x], m[r.x][k.y], m[r.x][k.z],\n"
+            "                              m[r.y][k.x], m[r.y][k.y], m[r.y][k.z],\n"
+            "                              m[r.z][k.x], m[r.z][k.y], m[r.z][k.z]);\n"
+            "        c[j][i] = ((i + j) % 2 ? -1.0 : 1.0) * determinant(s);\n"
+            "    }\n"
+            "    return c / dot(m[0], float4(c[0][0], c[1][0], c[2][0], c[3][0]));\n"
+            "}\n");
+    if (p.data)
+    {
+        const char *at = strstr(o->data, "\n\n"); // after the header comment
+        splice(o, at ? (long)(at - o->data) + 2 : 0, at ? (long)(at - o->data) + 2 : 0, p.data);
+    }
+    reas_sb_free(&p);
+}
+
+// Stage inputs and outputs as static globals plus a main() that copies them, for shaders
+// whose helper functions use them (HLSL has no global inputs).
+typedef struct
+{
+    reas_sb_t globals, copy_in, copy_out;
+    bool needed;
+} hlsl_io_t;
+
+static void hlsl_io_add(hlsl_io_t *io,
+                        const char *helpers,
+                        const char *type,
+                        const char *name,
+                        const reas_var_t *array,
+                        const char *member,
+                        bool is_out)
+{
+    if (helpers && uses_word(helpers, name) && !reas_declares_local(helpers, name))
+        io->needed = true;
+    reas_sb_append(&io->globals, "static ");
+    reas_sb_append(&io->globals, type);
+    reas_sb_append_c(&io->globals, ' ');
+    reas_sb_append(&io->globals, name);
+    if (array)
+        hlsl_append_array_suffix(&io->globals, array);
+    reas_sb_append(&io->globals, ";\n");
+
+    reas_sb_t *c = is_out ? &io->copy_out : &io->copy_in;
+    reas_sb_append(c, "    ");
+    reas_sb_append(c, is_out ? member : name);
+    reas_sb_append(c, " = ");
+    reas_sb_append(c, is_out ? name : member);
+    reas_sb_append(c, ";\n");
+}
+
+static void hlsl_io_vars(hlsl_io_t *io, const char *helpers, const reas_stage_ast_t *st)
+{
+    for (size_t i = 0; i < st->var_count; ++i)
+    {
+        const reas_var_t *var = &st->vars[i];
+        bool in = var->qualifier && strcmp(var->qualifier, "in") == 0;
+        bool out = var->qualifier && strcmp(var->qualifier, "out") == 0;
+        if (!in && !out)
+            continue;
+        char member[256];
+        snprintf(member, sizeof(member), "%s%s", in ? "input." : "output.", var->name);
+        hlsl_io_add(io, helpers, reas_glsl_type_to_hlsl(var->type), var->name, var, member, out);
+    }
+}
+
+static void hlsl_io_emit(reas_sb_t *o,
+                         hlsl_io_t *io,
+                         const char *helpers,
+                         const char *body,
+                         const char *in_type,
+                         const char *out_type)
+{
+    reas_sb_append(o, io->globals.data ? io->globals.data : "");
+    reas_sb_append(o, helpers);
+    reas_sb_append(o, "\nvoid reas_main() {\n");
+    reas_sb_append(o, body);
+    reas_sb_append(o, "\n}\n\n");
+    reas_sb_append(o, out_type);
+    reas_sb_append(o, " main(");
+    reas_sb_append(o, in_type);
+    reas_sb_append(o, " input) {\n    ");
+    reas_sb_append(o, out_type);
+    reas_sb_append(o, " output;\n");
+    reas_sb_append(o, io->copy_in.data ? io->copy_in.data : "");
+    reas_sb_append(o, "    reas_main();\n");
+    reas_sb_append(o, io->copy_out.data ? io->copy_out.data : "");
+    reas_sb_append(o, "    return output;\n}\n");
+}
+
+static void hlsl_io_free(hlsl_io_t *io)
+{
+    reas_sb_free(&io->globals);
+    reas_sb_free(&io->copy_in);
+    reas_sb_free(&io->copy_out);
+}
+
+static char *hlsl_helpers(const reas_stage_ast_t *st, const char *trailing, const hlsl_ctx_t *ctx)
+{
+    reas_sb_t h;
+    reas_sb_init(&h);
+    reas_sb_append(&h, "");
+    hlsl_append_converted_raw(&h, st, ctx);
+    if (has_non_space(trailing))
+    {
+        char *t = hlsl_convert_code(trailing, ctx);
+        reas_sb_append(&h, t);
+        reas_sb_append(&h, "\n");
+        free(t);
+    }
+    hlsl_make_globals_static(&h);
+    return reas_sb_detach(&h);
 }
 
 reas_stage_t reas_gen_hlsl_vertex(const reas_shader_ast_t *ast)
@@ -2530,16 +3247,16 @@ reas_stage_t reas_gen_hlsl_vertex(const reas_shader_ast_t *ast)
     char *inner = NULL, *trailing = NULL;
     hlsl_split_main(v->body, &inner, &trailing);
 
-    hlsl_append_converted_raw(&o, v, &ctx);
-    if (has_non_space(trailing))
-    {
-        char *t = hlsl_convert_code(trailing, &ctx);
-        reas_sb_append(&o, t);
-        reas_sb_append(&o, "\n");
-        free(t);
-    }
-
-    reas_sb_append(&o, "VS_OUT main(VS_IN input) {\n    VS_OUT output;\n");
+    char *helpers = hlsl_helpers(v, trailing, &ctx);
+    hlsl_io_t io;
+    memset(&io, 0, sizeof(io));
+    hlsl_io_add(&io, helpers, "float4", "position", NULL, "output.position", true);
+    hlsl_io_vars(&io, helpers, v);
+    if (uses_vertex_id)
+        hlsl_io_add(&io, helpers, "int", "SE_VERTEX_ID", NULL, "int(input.SE_VERTEX_ID)", false);
+    if (uses_instance_id)
+        hlsl_io_add(
+            &io, helpers, "int", "SE_INSTANCE_ID", NULL, "int(input.SE_INSTANCE_ID)", false);
 
     char *conv = hlsl_convert_code(inner, &ctx);
     reas_sb_t body_sb;
@@ -2547,33 +3264,46 @@ reas_stage_t reas_gen_hlsl_vertex(const reas_shader_ast_t *ast)
     reas_sb_append(&body_sb, conv);
     free(conv);
 
-    hlsl_replace_var_ref(&body_sb, "gl_Position", "output.position");
-    if (!reas_declares_local(body_sb.data, "position"))
-        hlsl_replace_var_ref(&body_sb, "position", "output.position");
-    for (size_t i = 0; i < v->var_count; ++i)
+    if (io.needed)
     {
-        const reas_var_t *var = &v->vars[i];
-        if (!var->qualifier)
-            continue;
-        const char *prefix = NULL;
-        if (strcmp(var->qualifier, "in") == 0)
-            prefix = "input.";
-        else if (strcmp(var->qualifier, "out") == 0)
-            prefix = "output.";
-        if (!prefix)
-            continue;
-        char qualified[256];
-        snprintf(qualified, sizeof(qualified), "%s%s", prefix, var->name);
-        hlsl_replace_var_ref(&body_sb, var->name, qualified);
+        hlsl_replace_var_ref(&body_sb, "gl_Position", "position");
+        hlsl_io_emit(&o, &io, helpers, body_sb.data, "VS_IN", "VS_OUT");
     }
-    if (uses_vertex_id)
-        hlsl_replace_var_ref(&body_sb, "SE_VERTEX_ID", "input.SE_VERTEX_ID");
-    if (uses_instance_id)
-        hlsl_replace_var_ref(&body_sb, "SE_INSTANCE_ID", "input.SE_INSTANCE_ID");
-    hlsl_fix_empty_returns(&body_sb);
+    else
+    {
+        reas_sb_append(&o, helpers);
+        reas_sb_append(&o, "VS_OUT main(VS_IN input) {\n    VS_OUT output;\n");
+        hlsl_replace_var_ref(&body_sb, "gl_Position", "output.position");
+        if (!reas_declares_local(body_sb.data, "position"))
+            hlsl_replace_var_ref(&body_sb, "position", "output.position");
+        for (size_t i = 0; i < v->var_count; ++i)
+        {
+            const reas_var_t *var = &v->vars[i];
+            if (!var->qualifier)
+                continue;
+            const char *prefix = NULL;
+            if (strcmp(var->qualifier, "in") == 0)
+                prefix = "input.";
+            else if (strcmp(var->qualifier, "out") == 0)
+                prefix = "output.";
+            if (!prefix)
+                continue;
+            char qualified[256];
+            snprintf(qualified, sizeof(qualified), "%s%s", prefix, var->name);
+            hlsl_replace_var_ref(&body_sb, var->name, qualified);
+        }
+        if (uses_vertex_id)
+            hlsl_replace_var_ref(&body_sb, "SE_VERTEX_ID", "int(input.SE_VERTEX_ID)");
+        if (uses_instance_id)
+            hlsl_replace_var_ref(&body_sb, "SE_INSTANCE_ID", "int(input.SE_INSTANCE_ID)");
+        hlsl_fix_empty_returns(&body_sb);
 
-    reas_sb_append(&o, body_sb.data);
-    reas_sb_append(&o, "\n    return output;\n}\n");
+        reas_sb_append(&o, body_sb.data);
+        reas_sb_append(&o, "\n    return output;\n}\n");
+    }
+    hlsl_insert_prelude(&o);
+    hlsl_io_free(&io);
+    free(helpers);
 
     reas_sb_free(&body_sb);
     free(inner);
@@ -2607,16 +3337,27 @@ reas_stage_t reas_gen_hlsl_fragment(const reas_shader_ast_t *ast)
 
     reas_sb_append(&o, "struct PS_IN {\n    float4 position : SV_Position;\n");
     int sem = 0;
+    for (size_t i = 0; i < ast->vertex.var_count; ++i)
+    {
+        const reas_var_t *var = &ast->vertex.vars[i];
+        if (!var->qualifier || strcmp(var->qualifier, "out") != 0)
+            continue;
+        const reas_var_t *decl = var;
+        for (size_t k = 0; k < f->var_count; ++k)
+            if (f->vars[k].qualifier && strcmp(f->vars[k].qualifier, "in") == 0 &&
+                strcmp(f->vars[k].name, var->name) == 0)
+                decl = &f->vars[k];
+        hlsl_emit_varying(&o, decl, sem);
+        sem += var_slots(var);
+    }
     for (size_t i = 0; i < f->var_count; ++i)
     {
         const reas_var_t *var = &f->vars[i];
-        if (!var->qualifier || strcmp(var->qualifier, "in") != 0)
+        if (!var->qualifier || strcmp(var->qualifier, "in") != 0 ||
+            hlsl_vertex_out_index(&ast->vertex, var->name) >= 0)
             continue;
-        int assigned = hlsl_vertex_out_index(&ast->vertex, var->name);
-        if (assigned < 0)
-            assigned = sem;
-        hlsl_emit_varying(&o, var, assigned);
-        sem = assigned + var_slots(var);
+        hlsl_emit_varying(&o, var, sem);
+        sem += var_slots(var);
     }
     reas_sb_append(&o, "};\n\n");
 
@@ -2655,16 +3396,15 @@ reas_stage_t reas_gen_hlsl_fragment(const reas_shader_ast_t *ast)
     char *inner = NULL, *trailing = NULL;
     hlsl_split_main(f->body, &inner, &trailing);
 
-    hlsl_append_converted_raw(&o, f, &ctx);
-    if (has_non_space(trailing))
-    {
-        char *t = hlsl_convert_code(trailing, &ctx);
-        reas_sb_append(&o, t);
-        reas_sb_append(&o, "\n");
-        free(t);
-    }
-
-    reas_sb_append(&o, "PS_OUT main(PS_IN input) {\n    PS_OUT output;\n");
+    char *helpers = hlsl_helpers(f, trailing, &ctx);
+    hlsl_io_t io;
+    memset(&io, 0, sizeof(io));
+    hlsl_io_add(&io, helpers, "float4", "gl_FragCoord", NULL, "input.position", false);
+    hlsl_io_vars(&io, helpers, f);
+    if (!first_out)
+        hlsl_io_add(&io, helpers, "float4", "color", NULL, "output.color", true);
+    if (uses_depth)
+        hlsl_io_add(&io, helpers, "float", "gl_FragDepth", NULL, "output.depth", true);
 
     char *conv = hlsl_convert_code(inner, &ctx);
     reas_sb_t body_sb;
@@ -2672,41 +3412,55 @@ reas_stage_t reas_gen_hlsl_fragment(const reas_shader_ast_t *ast)
     reas_sb_append(&body_sb, conv);
     free(conv);
 
-    hlsl_replace_var_ref(&body_sb, "gl_FragCoord", "input.position");
-    hlsl_replace_var_ref(&body_sb, "gl_FragDepth", "output.depth");
+    if (io.needed)
+    {
+        if (first_out)
+            rewrite_alias(&body_sb, "color", first_out);
+        hlsl_io_emit(&o, &io, helpers, body_sb.data, "PS_IN", "PS_OUT");
+    }
+    else
+    {
+        reas_sb_append(&o, helpers);
+        reas_sb_append(&o, "PS_OUT main(PS_IN input) {\n    PS_OUT output;\n");
+        hlsl_replace_var_ref(&body_sb, "gl_FragCoord", "input.position");
+        hlsl_replace_var_ref(&body_sb, "gl_FragDepth", "output.depth");
 
-    // `color` is an alias of the first output; with no explicit out it is the generated one
-    if (!first_out)
-    {
-        if (!reas_declares_local(body_sb.data, "color"))
-            hlsl_replace_var_ref(&body_sb, "color", "output.color");
-    }
-    else if (strcmp(first_out, "color") != 0)
-    {
-        char target_name[256];
-        snprintf(target_name, sizeof(target_name), "output.%s", first_out);
-        reas_replace_assignment_alias(&body_sb, "color", target_name);
-    }
-    for (size_t i = 0; i < f->var_count; ++i)
-    {
-        const reas_var_t *var = &f->vars[i];
-        if (!var->qualifier)
-            continue;
-        const char *prefix = NULL;
-        if (strcmp(var->qualifier, "in") == 0)
-            prefix = "input.";
-        else if (strcmp(var->qualifier, "out") == 0)
-            prefix = "output.";
-        if (!prefix)
-            continue;
-        char qualified[256];
-        snprintf(qualified, sizeof(qualified), "%s%s", prefix, var->name);
-        hlsl_replace_var_ref(&body_sb, var->name, qualified);
-    }
-    hlsl_fix_empty_returns(&body_sb);
+        // `color` is an alias of the first output; with no explicit out it is the generated one
+        if (!first_out)
+        {
+            if (!reas_declares_local(body_sb.data, "color"))
+                hlsl_replace_var_ref(&body_sb, "color", "output.color");
+        }
+        else if (strcmp(first_out, "color") != 0)
+        {
+            char target_name[256];
+            snprintf(target_name, sizeof(target_name), "output.%s", first_out);
+            rewrite_alias(&body_sb, "color", target_name);
+        }
+        for (size_t i = 0; i < f->var_count; ++i)
+        {
+            const reas_var_t *var = &f->vars[i];
+            if (!var->qualifier)
+                continue;
+            const char *prefix = NULL;
+            if (strcmp(var->qualifier, "in") == 0)
+                prefix = "input.";
+            else if (strcmp(var->qualifier, "out") == 0)
+                prefix = "output.";
+            if (!prefix)
+                continue;
+            char qualified[256];
+            snprintf(qualified, sizeof(qualified), "%s%s", prefix, var->name);
+            hlsl_replace_var_ref(&body_sb, var->name, qualified);
+        }
+        hlsl_fix_empty_returns(&body_sb);
 
-    reas_sb_append(&o, body_sb.data);
-    reas_sb_append(&o, "\n    return output;\n}\n");
+        reas_sb_append(&o, body_sb.data);
+        reas_sb_append(&o, "\n    return output;\n}\n");
+    }
+    hlsl_insert_prelude(&o);
+    hlsl_io_free(&io);
+    free(helpers);
 
     reas_sb_free(&body_sb);
     free(inner);
@@ -2729,6 +3483,19 @@ reas_result_t reas_compile(const reas_shader_ast_t *ast, reas_target_t target)
         result.error = reas_strdup(ast->parse_error);
         result.ok = false;
         return result;
+    }
+
+    const reas_stage_ast_t *stages[2] = {&ast->vertex, &ast->fragment};
+    for (int st = 0; st < 2; ++st)
+    {
+        for (size_t i = 0; i < stages[st]->ubo_count; ++i)
+        {
+            if (!stages[st]->ubos[i].block_name)
+            {
+                result.error = reas_strdup("A 'uniform block' has no name");
+                return result;
+            }
+        }
     }
 
     switch (target)
